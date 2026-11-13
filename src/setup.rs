@@ -250,10 +250,7 @@ pub fn available_port(port: u16) -> Result<bool, AppError> {
         Err(_) => return Ok(false),
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if crate::desktop::browser::has_saved_data(port)? {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(!crate::desktop::browser::has_saved_data(port)?)
 }
 
 pub fn run(

@@ -395,9 +395,12 @@ mod tests {
         std::fs::write(package.join("README.md"), b"readme").unwrap();
         let output = temp.path().join("helper.tar.gz");
         // Match .github/workflows/release.yml, including the '.' root entry.
+        let mut tar = std::process::Command::new("tar");
+        // Linux release packages do not contain macOS extended attributes.
+        #[cfg(target_os = "macos")]
+        tar.args(["--no-xattrs", "--no-mac-metadata"]);
         assert!(
-            std::process::Command::new("tar")
-                .arg("-C")
+            tar.arg("-C")
                 .arg(&package)
                 .arg("-czf")
                 .arg(&output)
