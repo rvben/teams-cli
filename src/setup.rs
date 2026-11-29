@@ -392,7 +392,7 @@ pub fn run(
         ) {
             writeln!(
                 output,
-                "A matching browser pair will download from Google after you confirm.\nAllow a few GiB of free space for installation and saved browser data."
+                "The browser software will download from Google after you confirm.\nAllow a few GiB of free space for installation and saved browser data."
             )?;
         }
     }

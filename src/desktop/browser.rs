@@ -32,6 +32,9 @@ struct Identity {
     executable: PathBuf,
 }
 
+// The macOS record identifies a session using the client-specific profile layout.
+const STATE_VERSION: u8 = if cfg!(target_os = "macos") { 2 } else { 1 };
+
 #[derive(Debug, Serialize, Deserialize)]
 struct State {
     version: u8,
@@ -79,8 +82,14 @@ pub fn has_saved_data(port: u16) -> Result<bool, AppError> {
     Ok(directory(port)?.try_exists()?)
 }
 
-fn profile(dir: &Path) -> PathBuf {
-    dir.join("profile")
+fn profile(dir: &Path, core: bool) -> PathBuf {
+    // The legacy macOS directory can contain mock-Keychain data. Keep it out of both clients.
+    let name = match (cfg!(target_os = "macos"), core) {
+        (true, true) => "profile-core",
+        (true, false) => "profile-browser",
+        (false, _) => "profile",
+    };
+    dir.join(name)
 }
 
 pub fn executable() -> Result<PathBuf, AppError> {
@@ -237,9 +246,9 @@ fn validate_core(account: DesktopAccount) -> Result<(), AppError> {
             "browser-core currently requires --desktop-account personal",
         ));
     }
-    if browser_version(&session_executable(true, true)?)?
-        != browser_version(&session_executable(true, false)?)?
-    {
+    let (visible, hidden) = super::browser_install::installed()?;
+    let version = browser_version(&visible)?;
+    if visible != hidden && version != browser_version(&hidden)? {
         return Err(failed(
             "visible browser and headless shell must have exactly matching versions",
         ));
@@ -252,7 +261,12 @@ fn load(dir: &Path, port: u16) -> Result<Option<State>, AppError> {
         Ok(bytes) => {
             let state: State = serde_json::from_slice(&bytes)
                 .map_err(|_| failed("invalid browser connection record; preserved for recovery"))?;
-            if state.version != 1
+            if cfg!(target_os = "macos") && state.version == 1 && state.port == port {
+                return Err(failed(
+                    "this browser connection uses the legacy profile; use the previous CLI to disconnect it or recover its saved record, then retry",
+                ));
+            }
+            if state.version != STATE_VERSION
                 || state.port != port
                 || !matches!(state.phase.as_str(), "starting" | "active" | "core_ready")
             {
@@ -296,13 +310,25 @@ fn arguments_match(args: &[OsString], profile: &Path, port: u16) -> bool {
             .any(|a| a == "--remote-debugging-pipe" || a.to_string_lossy().starts_with("--type="))
 }
 
+fn recovery_arguments_match(args: &[OsString], profile: &Path, port: u16, visible: bool) -> bool {
+    let mut switches = args.iter().filter(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "--headless" || arg.starts_with("--headless=")
+    });
+    let mode_matches = match switches.next() {
+        None => visible,
+        Some(switch) => !visible && switch == "--headless=new" && switches.next().is_none(),
+    };
+    mode_matches && arguments_match(args, profile, port)
+}
+
 fn owned(state: &State, dir: &Path) -> bool {
-    if validate_directory(dir).is_err() || validate_directory(&profile(dir)).is_err() {
+    if validate_directory(dir).is_err() || validate_directory(&profile(dir, state.core)).is_err() {
         return false;
     }
     state.owner.as_ref().is_some_and(|owner| {
         system::process(owner.pid).is_ok_and(|(identity, args)| {
-            identity == *owner && arguments_match(&args, &profile(dir), state.port)
+            identity == *owner && arguments_match(&args, &profile(dir, state.core), state.port)
         })
     })
 }
@@ -362,7 +388,7 @@ fn launch_args(
     core: bool,
 ) -> Vec<OsString> {
     let mut data = OsString::from("--user-data-dir=");
-    data.push(profile(dir));
+    data.push(profile(dir, core));
     let mut args = vec![
         data,
         format!("--remote-debugging-port={port}").into(),
@@ -370,9 +396,6 @@ fn launch_args(
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
     ];
-    if core && cfg!(target_os = "macos") {
-        args.push("--use-mock-keychain".into());
-    }
     #[cfg(target_os = "linux")]
     if visible && std::env::var_os("WAYLAND_DISPLAY").is_some() {
         args.push("--ozone-platform-hint=auto".into());
@@ -741,7 +764,7 @@ async fn manage_inner(
     }
     let dir = directory(port)?;
     prepare_directory(&dir)?;
-    prepare_directory(&profile(&dir))?;
+    prepare_directory(&profile(&dir, core))?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -858,7 +881,7 @@ async fn manage_inner(
                     ));
                 }
                 let mut next = State {
-                    version: 1,
+                    version: STATE_VERSION,
                     port,
                     owner: None,
                     visible,
@@ -936,7 +959,12 @@ async fn manage_inner(
                     .filter_map(|pid| system::process(pid).ok())
                     .filter(|(identity, args)| {
                         identity.executable == expected
-                            && arguments_match(args, &profile(&dir), port)
+                            && recovery_arguments_match(
+                                args,
+                                &profile(&dir, core),
+                                port,
+                                current.visible,
+                            )
                     });
                 if let Some((identity, _)) = candidates.next() {
                     if candidates.next().is_some() {
@@ -1006,7 +1034,8 @@ async fn manage_inner(
                             "the saved browser process changed; it was left untouched. Close the dedicated browser, then recover",
                         ));
                     }
-                } else if std::fs::symlink_metadata(profile(&dir).join("SingletonLock")).is_ok()
+                } else if std::fs::symlink_metadata(profile(&dir, core).join("SingletonLock"))
+                    .is_ok()
                     || !system::listeners(port)?.is_empty()
                 {
                     return Err(failed(
@@ -1027,7 +1056,7 @@ async fn manage_inner(
     let live = state.as_ref().is_some_and(|s| owned(s, &dir));
     Ok(
         json!({"port":port,"endpoint_available":metadata.endpoint_available(),"session_verified":false,
-        "connection":metadata,"browser_profile":profile(&dir),
+        "connection":metadata,"browser_profile":profile(&dir, core),
         "management":{"managed":state.is_some(),"port":state.as_ref().map(|s|s.port),
         "phase":state.as_ref().map(|s|s.phase.as_str()).unwrap_or("idle"),
         "visible":state.as_ref().map(|s|s.visible),"core_only":core,"settings_pending":false,
@@ -1639,6 +1668,30 @@ mod tests {
     }
 
     #[test]
+    fn recovery_requires_the_saved_launch_mode_when_both_modes_use_one_executable() {
+        let dir = Path::new("/tmp/managed browser");
+        let path = profile(dir, true);
+        for visible in [true, false] {
+            let args = launch_args(dir, 9333, DesktopAccount::Personal, visible, true);
+            assert!(recovery_arguments_match(&args, &path, 9333, visible));
+            assert!(!recovery_arguments_match(&args, &path, 9333, !visible));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_browser_clients_never_launch_with_the_shared_legacy_profile() {
+        let dir = Path::new("/tmp/managed browser");
+        for (core, name) in [(true, "profile-core"), (false, "profile-browser")] {
+            for visible in [true, false] {
+                let args = launch_args(dir, 9333, DesktopAccount::Personal, visible, core);
+                assert!(!arguments_match(&args, &dir.join("profile"), 9333));
+                assert!(arguments_match(&args, &dir.join(name), 9333));
+            }
+        }
+    }
+
+    #[test]
     fn core_launch_preserves_sign_in_and_skips_ui_startup() {
         let dir = Path::new("/tmp/core profile");
         let args = launch_args(dir, 9333, DesktopAccount::Personal, false, true);
@@ -1646,11 +1699,15 @@ mod tests {
         assert!(args.contains(&OsString::from(
             "--js-flags=--lite-mode --optimize-for-size"
         )));
-        assert!(arguments_match(&args, &profile(dir), 9333));
+        assert!(arguments_match(&args, &profile(dir, true), 9333));
         let visible = launch_args(dir, 9333, DesktopAccount::Personal, true, true);
         assert!(!visible.contains(&OsString::from("--headless=new")));
         if cfg!(target_os = "macos") {
-            assert!(visible.contains(&OsString::from("--use-mock-keychain")));
+            for mode in [&visible, &args] {
+                assert!(!mode.contains(&OsString::from("--use-mock-keychain")));
+                assert!(arguments_match(mode, &dir.join("profile-core"), 9333));
+                assert!(!arguments_match(mode, &dir.join("profile"), 9333));
+            }
         }
     }
 
@@ -1660,22 +1717,22 @@ mod tests {
         let headless = launch_args(dir, 9333, DesktopAccount::Personal, false, false);
         assert!(headless.contains(&OsString::from("--headless=new")));
         assert!(headless.contains(&OsString::from("--app=https://teams.live.com")));
-        assert!(arguments_match(&headless, &profile(dir), 9333));
+        assert!(arguments_match(&headless, &profile(dir, false), 9333));
         assert!(!arguments_match(
             &headless,
             Path::new("/tmp/normal-browser"),
             9333
         ));
-        assert!(!arguments_match(&headless, &profile(dir), 9222));
+        assert!(!arguments_match(&headless, &profile(dir, false), 9222));
         let visible = launch_args(dir, 9333, DesktopAccount::WorkSchool, true, false);
         assert!(!visible.contains(&OsString::from("--headless=new")));
         assert!(visible.contains(&OsString::from("--app=https://teams.cloud.microsoft")));
         let mut conflicting = headless.clone();
         conflicting.push("--user-data-dir=/tmp/normal-browser".into());
-        assert!(!arguments_match(&conflicting, &profile(dir), 9333));
+        assert!(!arguments_match(&conflicting, &profile(dir, false), 9333));
         let mut renderer = headless;
         renderer.push("--type=renderer".into());
-        assert!(!arguments_match(&renderer, &profile(dir), 9333));
+        assert!(!arguments_match(&renderer, &profile(dir, false), 9333));
     }
 
     #[test]
@@ -1737,7 +1794,7 @@ mod tests {
         assert!(load(dir.path(), 9333).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"corrupt");
         let state = State {
-            version: 1,
+            version: STATE_VERSION,
             port: 9333,
             owner: None,
             visible: true,
@@ -1787,9 +1844,9 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("9333");
         prepare_directory(&dir).unwrap();
-        prepare_directory(&profile(&dir)).unwrap();
+        prepare_directory(&profile(&dir, false)).unwrap();
         let mut data = OsString::from("--user-data-dir=");
-        data.push(profile(&dir));
+        data.push(profile(&dir, false));
         // The trailing command keeps the shell from replacing itself with `sleep`.
         let mut child = Command::new("/bin/sh")
             .args(["-c", "sleep 30; :", "browser"])
@@ -1799,7 +1856,7 @@ mod tests {
             .unwrap();
         let (owner, _) = system::process(child.id()).unwrap();
         let state = State {
-            version: 1,
+            version: STATE_VERSION,
             port: 9333,
             owner: Some(owner),
             visible: false,

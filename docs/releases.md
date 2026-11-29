@@ -224,8 +224,8 @@ before claiming this automatic flow is validated on a platform.
 ## Core browser release checks
 
 `browser-core` is an opt-in, build-pinned personal-account route. It requires
-a matching Chrome for Testing / chrome-headless-shell pair (automatically
-installed from Google on first setup) and a separate private profile. A startup verifies the retained data client with a fresh chat
+Chrome for Testing on macOS, a matching Chrome for Testing and headless shell
+on Linux, and a separate private profile. Setup downloads the runtime from Google. A startup verifies the retained data client with a fresh chat
 query before allowing cache reads or sends. Unknown bootstrap hashes and missing
 readiness markers refuse operations; there is no automatic full-UI fallback.
 

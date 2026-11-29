@@ -1,5 +1,5 @@
-//! Installs a matching Chrome for Testing pair into a private directory. No system
-//! browser is modified, and an installed pair is reused without a network request.
+//! Installs the platform’s Chrome for Testing runtime into a private directory. No system
+//! browser is modified, and the installed runtime is reused without a network request.
 use super::browser::{browser_version, prepare_directory, validate_directory};
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -68,30 +68,49 @@ fn valid_version(version: &str) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn paths(base: &Path, version: &str, platform: &str) -> (PathBuf, PathBuf) {
-    let dir = base.join(format!("{version}-{platform}"));
+fn runtime_paths(dir: &Path, platform: &str) -> (PathBuf, PathBuf) {
     let chrome = dir.join(format!("chrome-{platform}"));
-    let chrome = if platform.starts_with("mac-") {
-        chrome.join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
-    } else {
-        chrome.join("chrome")
-    };
+    if platform.starts_with("mac-") {
+        let app =
+            chrome.join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+        // Both modes must use the same native Keychain provider.
+        return (app.clone(), app);
+    }
     (
-        chrome,
+        chrome.join("chrome"),
         dir.join(format!(
             "chrome-headless-shell-{platform}/chrome-headless-shell"
         )),
     )
 }
 
-/// Explicit paths must always be supplied as a pair; mixing an override with a
-/// managed installation could silently change encryption or browser versions.
 pub fn overrides() -> Result<Option<(PathBuf, PathBuf)>, AppError> {
     match (
         std::env::var_os("TEAMS_DESKTOP_BROWSER"),
         std::env::var_os("TEAMS_DESKTOP_HEADLESS_BROWSER"),
     ) {
         (None, None) => Ok(None),
+        #[cfg(target_os = "macos")]
+        (Some(chrome), _) => {
+            let path = PathBuf::from(chrome);
+            if !path.is_absolute() {
+                return Err(failed(
+                    "TEAMS_DESKTOP_BROWSER must be an absolute path to the full browser",
+                ));
+            }
+            let path = std::fs::canonicalize(path)?;
+            if !path.is_file()
+                || path
+                    .file_name()
+                    .is_none_or(|name| name == "chrome-headless-shell")
+            {
+                return Err(failed(
+                    "The macOS lightweight client needs the full browser for native Keychain storage",
+                ));
+            }
+            Ok(Some((path.clone(), path)))
+        }
+        #[cfg(not(target_os = "macos"))]
         (Some(chrome), Some(shell)) => {
             let chrome = PathBuf::from(chrome);
             let shell = PathBuf::from(shell);
@@ -110,6 +129,11 @@ pub fn overrides() -> Result<Option<(PathBuf, PathBuf)>, AppError> {
                 std::fs::canonicalize(shell)?,
             )))
         }
+        #[cfg(target_os = "macos")]
+        (None, Some(_)) => Err(failed(
+            "set TEAMS_DESKTOP_BROWSER to the full browser executable, or unset TEAMS_DESKTOP_HEADLESS_BROWSER for automatic installation",
+        )),
+        #[cfg(not(target_os = "macos"))]
         _ => Err(failed(
             "set both TEAMS_DESKTOP_BROWSER and TEAMS_DESKTOP_HEADLESS_BROWSER to matching executables, or unset both for automatic installation",
         )),
@@ -128,7 +152,10 @@ pub fn installed() -> Result<(PathBuf, PathBuf), AppError> {
         return Err(failed("invalid managed browser version or platform"));
     }
     validate_directory(&base.join(format!("{}-{}", record.version, record.platform)))?;
-    let pair = paths(&base, &record.version, &record.platform);
+    let pair = runtime_paths(
+        &base.join(format!("{}-{}", record.version, record.platform)),
+        &record.platform,
+    );
     for path in [&pair.0, &pair.1] {
         let actual = std::fs::canonicalize(path)?;
         if !actual.starts_with(std::fs::canonicalize(&base)?) || !actual.is_file() {
@@ -143,22 +170,32 @@ pub fn installed() -> Result<(PathBuf, PathBuf), AppError> {
 
 fn validate_pair(pair: &(PathBuf, PathBuf), expected: Option<&str>) -> Result<String, AppError> {
     let version = browser_version(&pair.0)?;
-    if browser_version(&pair.1)? != version || expected.is_some_and(|e| e != version) {
+    if (pair.0 != pair.1 && browser_version(&pair.1)? != version)
+        || expected.is_some_and(|e| e != version)
+    {
         return Err(failed(
-            "visible browser and headless shell must have exactly matching versions; fix or unset both browser overrides, then retry setup",
+            "browser runtime versions do not match; check any executable overrides and retry setup",
         ));
     }
     Ok(version)
 }
 
-fn selection(metadata: &Value, platform: &str) -> Result<(String, [String; 2]), AppError> {
+fn assets(platform: &str) -> &'static [&'static str] {
+    if platform.starts_with("mac-") {
+        &["chrome"]
+    } else {
+        &["chrome", "chrome-headless-shell"]
+    }
+}
+
+fn selection(metadata: &Value, platform: &str) -> Result<(String, Vec<String>), AppError> {
     let stable = &metadata["channels"]["Stable"];
     let version = stable["version"]
         .as_str()
         .filter(|v| valid_version(v))
         .ok_or_else(|| failed("Chrome for Testing did not provide a stable browser version"))?;
     let mut urls = Vec::new();
-    for asset in ["chrome", "chrome-headless-shell"] {
+    for &asset in assets(platform) {
         let url = stable["downloads"][asset]
             .as_array()
             .and_then(|items| items.iter().find(|i| i["platform"] == platform))
@@ -176,7 +213,7 @@ fn selection(metadata: &Value, platform: &str) -> Result<(String, [String; 2]), 
         }
         urls.push(url.to_owned());
     }
-    Ok((version.into(), [urls.remove(0), urls.remove(0)]))
+    Ok((version.into(), urls))
 }
 
 async fn download(
@@ -317,7 +354,7 @@ pub async fn ensure() -> Result<(PathBuf, PathBuf), AppError> {
 }
 
 /// Check executables or download availability without changing the installation or launching Teams.
-/// `true` means setup will need to download its matching browser pair after consent.
+/// `true` means setup will need to download its browser runtime after consent.
 pub async fn preflight() -> Result<bool, AppError> {
     if let Some(pair) = overrides()? {
         validate_pair(&pair, None)?;
@@ -423,7 +460,7 @@ pub async fn ensure_with_progress(quiet: bool) -> Result<(PathBuf, PathBuf), App
         .tempdir_in(&base)?;
     let contents = staging.path().join("contents");
     prepare_directory(&contents)?;
-    for (asset, url) in ["chrome", "chrome-headless-shell"].into_iter().zip(urls) {
+    for (asset, url) in assets(platform).iter().zip(urls) {
         if !quiet {
             eprintln!("Downloading {asset} {version}…");
         }
@@ -435,20 +472,7 @@ pub async fn ensure_with_progress(quiet: bool) -> Result<(PathBuf, PathBuf), App
             .await
             .map_err(|_| failed("browser extraction was interrupted"))??;
     }
-    let pair = {
-        let chrome = contents.join(format!("chrome-{platform}"));
-        let chrome = if platform.starts_with("mac-") {
-            chrome.join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
-        } else {
-            chrome.join("chrome")
-        };
-        (
-            chrome,
-            contents.join(format!(
-                "chrome-headless-shell-{platform}/chrome-headless-shell"
-            )),
-        )
-    };
+    let pair = runtime_paths(&contents, platform);
     validate_pair(&pair, Some(&version))?;
     let destination = base.join(format!("{version}-{platform}"));
     if destination.exists() {
@@ -495,6 +519,27 @@ mod tests {
             json!("https://attacker.invalid/chrome.zip");
         assert!(selection(&value, "linux64").is_err());
         assert!(selection(&metadata("../outside"), "linux64").is_err());
+    }
+    #[test]
+    fn macos_uses_the_full_browser_for_both_modes_without_downloading_a_shell() {
+        let platform = "mac-arm64";
+        let version = "156.0.8078.4";
+        let url = format!(
+            "https://storage.googleapis.com/chrome-for-testing-public/{version}/{platform}/chrome-{platform}.zip"
+        );
+        let info = json!({"channels":{"Stable":{"version":version,
+            "downloads":{"chrome":[{"platform":platform,"url":url}]}}}});
+        assert_eq!(selection(&info, platform).unwrap().1, vec![url]);
+        let (visible, hidden) = runtime_paths(Path::new("runtime"), platform);
+        assert_eq!(visible, hidden);
+        assert!(
+            hidden.ends_with(
+                "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            )
+        );
+        let (visible, hidden) = runtime_paths(Path::new("runtime"), "linux64");
+        assert_ne!(visible, hidden);
+        assert!(hidden.ends_with("chrome-headless-shell"));
     }
     fn archive(dir: &Path, name: &str, body: &[u8], link: bool) -> PathBuf {
         let path = dir.join("input.zip");

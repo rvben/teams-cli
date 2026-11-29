@@ -586,17 +586,17 @@ Start with one command:
 teams init --profile core --backend desktop --desktop-client browser-core
 ```
 
-The CLI downloads a matching **Chrome for Testing / chrome-headless-shell** pair
-from Google's official Stable channel on first setup, opens a separate sign-in
-window, and hides it once chats are readable. It verifies the hidden session before
+On first setup, the CLI downloads Chrome for Testing from Google's Stable channel.
+Linux also downloads a matching headless shell. The CLI opens a separate sign-in
+window and hides it once chats are readable. It verifies the hidden session before
 saving your CLI profile. Core mode defaults to a personal account, port **9223**,
 and read-only access; add `--allow-send` to enable sending. Your normal browser,
 its profile, and the native Teams connection on port 9222 are left alone.
 
 Browser binaries and sign-in state live in a private `teams-cli/browser` data
-directory. The installed pair is reused offline and is not silently updated while
-sessions are running. Setup needs roughly 1 GiB of disk space for the browsers and
-extraction; the ZIP downloads are removed after installation. Linux/WSL2 need a
+directory. The installed runtime is reused offline and is not silently updated while
+sessions are running. Allow a few GiB for installation and saved browser data.
+Setup removes the downloaded ZIP files after extraction. Linux/WSL2 need a
 desktop display (WSLg on WSL2) for initial sign-in.
 
 ```console
@@ -613,22 +613,29 @@ unrelated or changed processes are refused. `desktop recover` preserves sign-in
 and can close only a verified managed browser. The status command does not prove
 that you are signed in; `chats list` or `doctor` verifies message access.
 
-Advanced setups can override both `TEAMS_DESKTOP_BROWSER` and
-`TEAMS_DESKTOP_HEADLESS_BROWSER` with absolute paths to matching executables.
-Set both or neither; a partial override is refused. `TEAMS_DESKTOP_BROWSER_DATA_DIR`
+On macOS, set `TEAMS_DESKTOP_BROWSER` to the full browser executable to override
+the download. Both modes use that executable and its Keychain settings. Use a
+trusted full browser. An older installation can keep its unused headless shell.
+On Linux, set both `TEAMS_DESKTOP_BROWSER` and `TEAMS_DESKTOP_HEADLESS_BROWSER`
+to absolute paths to matching executables, or leave both unset. `TEAMS_DESKTOP_BROWSER_DATA_DIR`
 changes the private data location. Keep these settings stable while a session is
 running. Unknown Teams builds are refused; use the full `browser` client on its
 own port if your Teams build is not yet supported.
 
-On macOS, both dedicated test browsers use mock-keychain encryption because the
-headless shell uses it. This profile contains sensitive login state and remains in
-a private directory; it never opens your ordinary browser profile.
+On macOS, the lightweight client uses the native Keychain for both visible and
+hidden sessions. The regular and lightweight browser clients each have their own
+profile folder. If you used either client with CLI 0.2.6 or earlier, run
+`teams --profile <name> desktop disconnect` with that version before upgrading.
+Then sign in once per browser profile. The old folder stays at `<port>/profile`
+under the browser data directory. It contains sensitive sign-in data.
+If you already upgraded with an active or interrupted session, use the previous
+CLI to disconnect the browser or run `desktop recover` for that profile.
 
-The integrated CLI measured about **307 MiB after collection and 322 MiB idle**
+The standalone headless shell measured about **307 MiB after collection and 322 MiB idle**
 of summed browser process physical footprint on macOS with a personal account.
 Signed-in reads, visible-to-headless login, sending/readback and incoming updates
-from a second verified client passed. This is approximate process accounting, not a guaranteed RAM cap or a
-Linux measurement. Startup peaks, large accounts, overnight use, reconnect/MFA and
+from a second verified client passed with that shell. The macOS full browser has
+yet to be measured. Startup peaks, large accounts, overnight use, reconnect/MFA and
 Linux/WSL2 signed-in operation still need validation. Size-oriented V8 settings may
 trade CPU for memory. Avatar fields may be absent because UI photos are not loaded.
 Sending still requires `init --allow-send` and the existing send confirmation.

@@ -138,6 +138,11 @@ fn mkdir(path: &Path) {
     fs::create_dir_all(path).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
+const PROFILE_NAME: &str = if cfg!(target_os = "macos") {
+    "profile-browser"
+} else {
+    "profile"
+};
 struct Browser {
     process: Process,
     dir: PathBuf,
@@ -145,6 +150,9 @@ struct Browser {
 }
 impl Browser {
     fn new(base: &Path, clients: &[&str], auto_close: bool) -> Self {
+        Self::with_profile(base, clients, auto_close, PROFILE_NAME)
+    }
+    fn with_profile(base: &Path, clients: &[&str], auto_close: bool, folder: &str) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -152,13 +160,13 @@ impl Browser {
             .port();
         let dir = base.join(port.to_string());
         mkdir(&dir);
-        mkdir(&dir.join("profile"));
+        mkdir(&dir.join(folder));
         // A real process with the managed browser's ownership arguments, no children,
         // network access, Chrome installation, sign-in, or user's browser profile.
         let process = Process(
             Command::new("/bin/sh")
                 .args(["-c", "read line", "browser"])
-                .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+                .arg(format!("--user-data-dir={}", dir.join(folder).display()))
                 .arg(format!("--remote-debugging-port={port}"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -168,7 +176,12 @@ impl Browser {
         );
         // Let exec complete before recording the executable and start time.
         std::thread::sleep(Duration::from_millis(50));
-        let state = json!({"version":1,"port":port,"owner":identity(process.0.id(), Path::new("/bin/sh")),"visible":false,"core":false,"phase":"active",
+        let version = if cfg!(target_os = "macos") && folder != "profile" {
+            2
+        } else {
+            1
+        };
+        let state = json!({"version":version,"port":port,"owner":identity(process.0.id(), Path::new("/bin/sh")),"visible":false,"core":false,"phase":"active",
             "lifetime":{"auto_close":auto_close,"clients":clients,"users":[]}});
         let result = Self {
             process,
@@ -188,6 +201,34 @@ impl Browser {
     fn running(&mut self) -> bool {
         self.process.0.try_wait().unwrap().is_none()
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recovery_preserves_a_running_legacy_browsers_record() {
+    let base = tempfile::tempdir().unwrap();
+    let mut browser = Browser::with_profile(base.path(), &[], false, "profile");
+    let record = browser.dir.join("connection.json");
+    let before = fs::read(&record).unwrap();
+    let result = command(base.path())
+        .args([
+            "--yes",
+            "desktop",
+            "recover",
+            "--desktop-client",
+            "browser",
+            "--port",
+            &browser.state["port"].to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !result.status.success(),
+        "recovery must refuse a running legacy browser"
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("previous CLI"));
+    assert_eq!(fs::read(&record).unwrap(), before);
+    assert!(browser.running());
 }
 
 #[test]
@@ -223,7 +264,7 @@ fn last_window_closes_only_its_browser_and_preserves_saved_sign_in() {
     );
     assert!(!joined["lifetime"]["users"].as_array().unwrap().is_empty());
     let mut persistent = Browser::new(base.path(), &[], false);
-    let sign_in = browser.dir.join("profile/saved-sign-in");
+    let sign_in = browser.dir.join(PROFILE_NAME).join("saved-sign-in");
     fs::write(&sign_in, "retained").unwrap();
     drop(first.0.stdin.take());
     wait_exit(&mut first);
@@ -856,7 +897,7 @@ fn interrupted_helper_cleanup(reconnect: bool) {
             .arg(&two)
             .arg(format!(
                 "--user-data-dir={}",
-                browser.dir.join("profile").display()
+                browser.dir.join(PROFILE_NAME).display()
             ))
             .arg(format!("--remote-debugging-port={}", browser.state["port"]))
             .process_group(0)
@@ -962,7 +1003,7 @@ fn an_os_verified_browser_with_an_unresponsive_http_endpoint_is_stopped() {
     cmd.args(["-c", "read line", "browser"])
         .arg(format!(
             "--user-data-dir={}",
-            browser.dir.join("profile").display()
+            browser.dir.join(PROFILE_NAME).display()
         ))
         .arg(format!("--remote-debugging-port={}", browser.state["port"]))
         .process_group(0)

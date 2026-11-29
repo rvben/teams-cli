@@ -640,7 +640,12 @@ fn browser_lifecycle_with_disposable_profile() {
     assert!(!run("connect", true).status.success());
     assert!(run("disconnect", false).status.success());
     assert!(!state.exists());
-    assert!(temp.path().join(&port).join("profile").is_dir());
+    let folder = if cfg!(target_os = "macos") {
+        "profile-browser"
+    } else {
+        "profile"
+    };
+    assert!(temp.path().join(&port).join(folder).is_dir());
     assert!(run("recover", false).status.success());
 }
 

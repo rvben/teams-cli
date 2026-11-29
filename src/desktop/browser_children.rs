@@ -78,7 +78,7 @@ fn crashpad(args: &[OsString]) -> bool {
     })
 }
 
-fn private_database(args: &[OsString], dir: &Path) -> bool {
+fn private_database(args: &[OsString], browser_profile: &Path) -> bool {
     let mut paths = args.iter().enumerate().filter_map(|(i, arg)| {
         let text = arg.to_string_lossy();
         if text == "--database" {
@@ -94,7 +94,7 @@ fn private_database(args: &[OsString], dir: &Path) -> bool {
         && path
             .canonicalize()
             .ok()
-            .zip(profile(dir).canonicalize().ok())
+            .zip(browser_profile.canonicalize().ok())
             .is_some_and(|(path, profile)| path.starts_with(profile))
 }
 
@@ -227,7 +227,7 @@ pub(super) fn capture(state: &State, dir: &Path) -> Result<Vec<Child>, AppError>
             })
         {
             let is_crashpad = crashpad(&args);
-            if !is_crashpad || private_database(&args, dir) {
+            if !is_crashpad || private_database(&args, &profile(dir, state.core)) {
                 parents.insert(pid, parent);
                 candidates.push((
                     Child {
@@ -363,16 +363,22 @@ mod tests {
     #[test]
     fn crashpad_database_must_resolve_inside_the_managed_profile() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(profile(dir.path()).join("Crashpad")).unwrap();
-        let database = profile(dir.path()).join("Crashpad");
-        let arg = format!("--database={}", database.display());
-        assert!(private_database(&[arg.clone().into()], dir.path()));
-        assert!(!private_database(
-            &[arg.into(), "--database=/tmp".into()],
-            dir.path()
-        ));
-        assert!(!private_database(&["--database=/tmp".into()], dir.path()));
-        assert!(!private_database(&[], dir.path()));
+        for core in [false, true] {
+            let browser_profile = profile(dir.path(), core);
+            let database = browser_profile.join("Crashpad");
+            std::fs::create_dir_all(&database).unwrap();
+            let arg = format!("--database={}", database.display());
+            assert!(private_database(&[arg.clone().into()], &browser_profile));
+            assert!(!private_database(
+                &[arg.into(), "--database=/tmp".into()],
+                &browser_profile
+            ));
+            assert!(!private_database(
+                &["--database=/tmp".into()],
+                &browser_profile
+            ));
+            assert!(!private_database(&[], &browser_profile));
+        }
     }
 
     #[cfg(target_os = "linux")]
