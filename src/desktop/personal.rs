@@ -1,4 +1,5 @@
 //! A personal Teams session belongs to one caller and ends when its stdin closes.
+pub mod chat_port;
 mod pipe;
 use crate::{
     config::{BackendKind, DesktopAccount, DesktopClientKind, Profile},

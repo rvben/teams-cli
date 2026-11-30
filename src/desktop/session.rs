@@ -6,10 +6,23 @@ use crate::config::DesktopAccount;
 use crate::error::AppError;
 use serde_json::{Value, json};
 
-const READ_SCRIPT: &str = include_str!("../desktop.js");
-const SEND_SCRIPT: &str = include_str!("../desktop_send.js");
-const PEOPLE_SCRIPT: &str = include_str!("../desktop_people.js");
-const CACHE_SCRIPT: &str = include_str!("../desktop_cache.js");
+// The store build contains only the dedicated browser's rendered-chat reader.
+macro_rules! shared_script {
+    ($path:literal) => {{
+        #[cfg(feature = "managed-preview")]
+        {
+            ""
+        }
+        #[cfg(not(feature = "managed-preview"))]
+        {
+            include_str!($path)
+        }
+    }};
+}
+const READ_SCRIPT: &str = shared_script!("../desktop.js");
+const SEND_SCRIPT: &str = shared_script!("../desktop_send.js");
+const PEOPLE_SCRIPT: &str = shared_script!("../desktop_people.js");
+const CACHE_SCRIPT: &str = shared_script!("../desktop_cache.js");
 // Teams can cache lone UTF-16 surrogates. JSON.stringify escapes them, but Rust's
 // JSON strings require Unicode scalar values. Repair only the projected output.
 const READ_JSON: &str = r#"(value => JSON.stringify(value, (_key, item) =>

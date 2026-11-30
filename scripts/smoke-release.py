@@ -40,6 +40,36 @@ def main():
         graph = json.loads(run("--json", "init", "--no-login"))
         if graph["backend"] != "graph":
             raise RuntimeError("Graph is no longer the default backend")
+        if "-rc." in version:
+            schema = json.loads(run("--json", "schema"))
+            backend = schema["extensions"]["backends"]["desktop"]
+            commands = {item["name"]: item for item in schema["commands"]}
+            if backend.get("shared_sessions") is not False or "desktop supervise" in commands:
+                raise RuntimeError("shared-session control is present in the managed preview")
+            if commands["desktop chat-port"]["extensions"]["protocol"]["transport"] != "tls_loopback":
+                raise RuntimeError("missing authenticated chat port")
+            for client in ("native", "browser"):
+                error = json.loads(run("--json", "--profile", "shared", "init", "--backend",
+                                       "desktop", "--desktop-client", client, "--no-login", exit_code=2))
+                if error["error"]["kind"] != "unsupported":
+                    raise RuntimeError("shared session setup was not rejected")
+            payload = Path(binary).read_bytes()
+            for source in ("desktop.js", "desktop_send.js", "desktop_cache.js", "desktop_people.js",
+                           "desktop/connection.ps1"):
+                if Path("src", source).read_bytes()[:200] in payload:
+                    raise RuntimeError("shared session script included in managed binary")
+            if os.name == "nt":
+                print(json.dumps({"version": version, "packaged_cli_smoke": "passed"}))
+                return
+            for account in ("personal", "work-school"):
+                for client in ("on-demand", "dedicated"):
+                    profile = json.loads(run("--json", "--profile", f"{account}-{client}", "init",
+                                             "--backend", "desktop", "--desktop-client", client,
+                                             "--desktop-account", account, "--no-login"))
+                    if profile["read_only"] is not True:
+                        raise RuntimeError("browser profile is writable by default")
+            print(json.dumps({"version": version, "packaged_cli_smoke": "passed"}))
+            return
         desktop = json.loads(run("--json", "init", "--backend", "desktop", "--no-login"))
         if desktop["backend"] != "desktop" or desktop["read_only"] is not True:
             raise RuntimeError("desktop profile contract changed")

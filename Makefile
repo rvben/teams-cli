@@ -13,7 +13,12 @@ lint:
 fmt:
 	cargo fmt
 
-check: lint test
+check: lint test preview-contract
+
+.PHONY: preview-contract
+preview-contract:
+	cargo clippy --locked --features managed-preview --all-targets -- -D warnings
+	cargo test --locked --features managed-preview --test chat_port $(if $(findstring -rc.,$(VERSION)),--test release_smoke)
 
 release:
 	cargo build --locked --release
@@ -50,3 +55,19 @@ release-minor:
 
 release-major:
 	vership bump major
+
+.PHONY: release-binary package-binary preview-checksums publish-preview
+PYTHON ?= python3
+PREVIEW_FEATURE := $(if $(findstring -rc.,$(VERSION)),--features managed-preview,)
+
+release-binary:
+	cargo build --locked --release --bin teams $(PREVIEW_FEATURE) --target "$(TARGET)"
+
+package-binary:
+	$(PYTHON) scripts/preview-assets.py package --target "$(TARGET)"
+
+preview-checksums:
+	$(PYTHON) scripts/preview-assets.py checksums
+
+publish-preview:
+	$(PYTHON) scripts/preview-assets.py publish

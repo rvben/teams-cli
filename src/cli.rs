@@ -25,6 +25,9 @@ pub struct Cli {
     /// Skip confirmation prompts for destructive operations
     #[arg(long, short = 'y', global = true)]
     pub yes: bool,
+    /// Use the authenticated loopback service for an explicitly selected on-demand chat profile.
+    #[arg(long, global = true)]
+    pub via_chat_port: bool,
     /// Alias for --output json
     #[arg(long, global = true, hide = true)]
     pub json: bool,
@@ -294,6 +297,12 @@ pub struct TuiArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DesktopCommand {
+    /// Serve authenticated on-demand chat requests on the saved profile’s IPv4 loopback port.
+    ChatPort {
+        /// Permit a single confirmed reply per authenticated request on a writable profile.
+        #[arg(long)]
+        allow_replies: bool,
+    },
     /// Open the personal Teams web app for scoped rendered-chat requests over stdin.
     PersonalSession {
         /// Show the dedicated browser for interactive sign-in.

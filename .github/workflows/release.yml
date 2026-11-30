@@ -82,26 +82,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Package binary
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          mkdir -p dist/package
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/package/
-          cp README.md LICENSE CHANGELOG.md dist/package/
-          tar -C dist/package -czf "dist/teams-cli-v${RELEASE_VERSION}-${{ matrix.target }}.tar.gz" .
-          rm -rf dist/package
-      - name: Smoke test packaged binary
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          smoke="$(mktemp -d)"
-          trap 'rm -rf "$smoke"' EXIT
-          tar -xzf "dist/teams-cli-v${RELEASE_VERSION}-${{ matrix.target }}.tar.gz" -C "$smoke"
-          python scripts/smoke-release.py "$smoke/${{ matrix.binary }}" "$RELEASE_VERSION"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: make release-binary TARGET=${{ matrix.target }}
+      - run: make package-binary TARGET=${{ matrix.target }} PYTHON=python
       - name: Attest build provenance
         if: ${{ inputs.dry_run != true }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -115,6 +100,7 @@ jobs:
 
   python-wheels:
     name: Python wheel (${{ matrix.target }})
+    if: ${{ !contains(needs.version.outputs.version, '-rc.') }}
     needs: [version, verify]
     strategy:
       fail-fast: false
@@ -155,6 +141,7 @@ jobs:
 
   source-distributions:
     name: Source distributions
+    if: ${{ !contains(needs.version.outputs.version, '-rc.') }}
     needs: [version, verify]
     runs-on: ubuntu-latest
     steps:
@@ -183,6 +170,26 @@ jobs:
           name: source-distributions
           path: dist/*
           if-no-files-found: error
+
+  github-preview:
+    name: Publish managed CLI preview
+    needs: [version, binaries]
+    if: contains(needs.version.outputs.version, '-rc.')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - run: make preview-checksums
+      - if: ${{ inputs.dry_run != true }}
+        run: make publish-preview
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   github-release:
     name: GitHub release

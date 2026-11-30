@@ -222,6 +222,7 @@ fn example(name: &str) -> Value {
             ],
             None,
         ),
+        "desktop chat-port" => (&["desktop", "chat-port", "--yes"], None),
         "desktop supervise" => (&["desktop", "supervise"], Some("")),
         "desktop work-session" => (
             &["desktop", "work-session", "--json", "--yes"],
@@ -756,6 +757,40 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         "Preserve newly started browsers after the application exits"
     )]);
     commands.push(supervise);
+    let mut port = single(
+        "desktop chat-port",
+        "Listen on the selected on-demand profile’s authenticated IPv4 loopback port until stdin closes. Browsers open only for accepted chat requests.",
+        "non_idempotent",
+        vec![
+            field("listening", "boolean"),
+            field("port", "integer"),
+            field("transport", "string"),
+            field("allow_replies", "boolean"),
+        ],
+    );
+    port["confirmation_bypass_arg"] = json!("--yes");
+    port["args"] = json!([arg(
+        "--allow-replies",
+        "boolean",
+        "Permit explicitly requested replies on a writable profile"
+    )]);
+    commands.push(port);
+    if crate::desktop::MANAGED_PREVIEW {
+        commands.retain(|cmd| {
+            !matches!(
+                cmd["name"].as_str(),
+                Some(
+                    "desktop supervise"
+                        | "desktop connect"
+                        | "desktop disconnect"
+                        | "desktop recover"
+                        | "desktop clear-flags"
+                        | "desktop status"
+                )
+            )
+        });
+    }
+
     for (name, surface) in [
         ("desktop personal-session", "personal"),
         ("desktop work-session", "work or school"),
@@ -779,15 +814,25 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         }
         command["extensions"] = json!({"backends": match command["name"].as_str().unwrap_or_default() {
             "auth login" | "auth logout" | "whoami" | "list" | "channels list" => vec!["graph"],
-            "desktop status" | "desktop login" | "desktop connect" | "desktop disconnect" | "desktop recover" | "desktop supervise" | "desktop personal-session" | "desktop work-session" | "messages status" => vec!["desktop"],
+            "desktop chat-port" | "desktop status" | "desktop login" | "desktop connect" | "desktop disconnect" | "desktop recover" | "desktop supervise" | "desktop personal-session" | "desktop work-session" | "messages status" => vec!["desktop"],
             _ => vec!["graph", "desktop"],
         }});
         match command["name"].as_str().unwrap_or_default() {
             "desktop personal-session" | "desktop work-session" => {
                 command["extensions"]["protocol"] = json!({"version":1,"transport":"stdio","on_demand":true,"requests":["chats","open","history","send","close"],"send":"One submission to the selected chat. Requires a writable profile. Never retry an unknown outcome.","history":"Only the explicitly opened chat can be read. Both lists contain only rows presently rendered in Teams."});
             }
+            "desktop chat-port" => {
+                command["extensions"]["protocol"] = json!({"version":1,"transport":"tls_loopback","profile":"on_demand","clients":"Use --yes --via-chat-port with chats list, messages list or messages send.","replies":"Requires --allow-replies and a writable profile.","lifetime":"stdin EOF stops the listener."});
+            }
             "desktop supervise" => {
                 command["extensions"]["stdin_lifetime"] = json!(true);
+            }
+            "tui" | "chats list" | "messages list" | "messages send"
+                if crate::desktop::MANAGED_PREVIEW =>
+            {
+                command["extensions"]["desktop"] = json!(
+                    "Uses the selected, separately signed-in browser on macOS or Linux (including WSL). Reads rendered chats and messages. Sending requires a writable profile."
+                );
             }
             "tui" => {
                 command["extensions"]["desktop"] = json!(
@@ -833,7 +878,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "description": "A Microsoft Teams CLI and TUI designed equally for humans and agents",
         "output": {"tty": "text", "piped": "json"},
-        "global_args": [
+        "global_args": [arg("--via-chat-port","boolean","Use the local authenticated on-demand service for a confirmed chat request"),
             {"name":"--output", "short":"-o", "type":"string", "enum":["auto","text","json"], "default":"auto", "description":"Output format"},
             {"name":"--profile", "type":"string", "x-env":"TEAMS_PROFILE", "description":"Configuration profile; defaults to the active one"},
             {"name":"--quiet", "type":"boolean", "description":"Suppress informational stderr output"},
@@ -861,7 +906,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
                 "next_cursor":"cursor-paged commands: pass to --cursor for the next page; absent on the last page",
                 "next_offset":"offset-paged commands: pass to --offset for the next page; absent on the last page",
                 "truncated":"true when more records exist",
-                "source":"\"desktop_cache\" when records come from the Teams client's local cache; absent for Graph"
+                "source":if crate::desktop::MANAGED_PREVIEW { "rendered_ui for dedicated browser chats; absent for Graph" } else { "desktop_cache for cache-backed profiles, rendered_ui for dedicated browser chats; absent for Graph" }
             },
             "error_envelope":"stderr carries {\"error\":{\"kind\",\"message\",\"retryable\"}} when stdout is not a terminal or --output json is given; rate_limit adds retry_after_seconds when Microsoft sends it; uncertain desktop sends add chatId, clientMessageId and delivery_state unknown",
             "idempotency":"Sends cannot be made idempotent: neither Graph nor Teams accepts a caller-supplied key. Never resend after unconfirmed without reading the conversation first.",
@@ -872,7 +917,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
 }
 
 pub fn backend_capabilities() -> Value {
-    json!({
+    let mut capabilities = json!({
         "graph":{"default":true,"authentication":"delegated_oauth","api":"Microsoft Graph v1.0","account_types":["Microsoft 365 work or school"]},
         "desktop":{"experimental":true,"read_only_by_default":true,"platforms":["macos","windows","wsl","linux"],"clients":{"native":["macos","windows","wsl"],"browser":["macos","linux","wsl"],"browser-core":["macos","linux","wsl"],"on-demand":["macos","linux","wsl"],"dedicated":["macos","linux","wsl"]},"dedicated":{"account_types":["personal","work-school"],"sessions":{"personal":"desktop personal-session","work-school":"desktop work-session"},"transport":"private_pipe","history":"rendered_rows","pagination":false},"on_demand":{"account_types":["personal","work-school"],"transport":"private_pipe","background_updates":false,"browser_core_alias":true},
             "account_types":["Microsoft 365 work or school","personal Microsoft accounts"],"account_selection":"account_type_then_single_account_only",
@@ -881,5 +926,11 @@ pub fn backend_capabilities() -> Value {
             "requires":"native: Teams-owned loopback debugging endpoint (WSL needs Windows interop); browser: installed Chrome/Chromium/Edge with a dedicated profile and visible initial sign-in",
             "transport":{"macos":"native_loopback","windows":"windows_native","wsl":"windows_helper_stdio","browser":"dedicated_chromium_loopback"},
             "chat_source":"desktop_cache","session_verified":false,"default_port":crate::config::DEFAULT_DESKTOP_PORT}
-    })
+    });
+    capabilities["desktop"]["on_demand"]["optional_transport"] =
+        json!("authenticated_tls_loopback");
+    if crate::desktop::MANAGED_PREVIEW {
+        capabilities["desktop"] = json!({"experimental":true,"read_only_by_default":true,"platforms":["macos","linux","wsl"],"clients":{"on-demand":["macos","linux","wsl"],"dedicated":["macos","linux","wsl"]},"account_types":["personal","work_school"],"chat_source":"rendered_ui","transports":["private_pipe","authenticated_tls_loopback"],"shared_sessions":false});
+    }
+    capabilities
 }

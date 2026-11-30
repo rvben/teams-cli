@@ -78,6 +78,12 @@ fn cached_accounts_error() -> AppError {
     AppError::Desktop("Teams holds cached data for more than one account, organization or display language, and Teams does not record which one is signed in. For a work/school account, Microsoft Graph works instead: `teams init --backend graph`".into())
 }
 
+pub const MANAGED_PREVIEW: bool = cfg!(feature = "managed-preview");
+
+pub fn shared_connection_unavailable() -> AppError {
+    AppError::Unsupported("This preview supports Microsoft Graph and separately signed-in on-demand or live browser profiles. On Windows, use WSL2 for browser chats.".into())
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeStatus {
@@ -228,6 +234,9 @@ impl DesktopClient {
     }
 
     pub fn with_account(port: u16, account: DesktopAccount) -> Result<Self, AppError> {
+        if MANAGED_PREVIEW {
+            return Err(shared_connection_unavailable());
+        }
         if port < 1024 {
             return Err(AppError::InvalidInput(
                 "desktop port must be between 1024 and 65535".into(),
@@ -993,6 +1002,9 @@ pub struct DebuggingSetup {
 
 impl DebuggingSetup {
     pub fn new(port: u16) -> Option<Self> {
+        if MANAGED_PREVIEW {
+            return None;
+        }
         let shell = match platform().ok()? {
             "wsl_windows_helper" => "wsl",
             "windows_native" => "powershell",
@@ -1031,6 +1043,9 @@ impl DebuggingSetup {
 
 /// The hidden `desktop-helper` command: answers the Linux CLI under WSL until stdin closes.
 pub async fn serve_helper() -> Result<(), AppError> {
+    if MANAGED_PREVIEW {
+        return Err(shared_connection_unavailable());
+    }
     #[cfg(windows)]
     {
         helper::serve(

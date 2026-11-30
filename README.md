@@ -591,6 +591,24 @@ and its child processes used about 1.0 to 1.2 GiB of combined physical memory
 across three samples in the first minute. Closing the session ends those
 processes. Account size, platform, and time since startup can affect the result.
 
+### Authenticated local chat port
+
+On macOS or Linux (including WSL2), sign in to an on-demand profile first. Start the service in a terminal using that profile’s saved port:
+
+```sh
+teams --profile work --yes desktop chat-port
+```
+
+From a second terminal in the same OS account and WSL distribution, read chats with:
+
+```sh
+teams --profile work --yes --via-chat-port chats list --limit 10
+```
+
+Use the same flags with `messages list --chat CHAT_ID`. To enable replies, explicitly start the service with `--allow-replies` on a writable profile. The service uses TLS on IPv4 loopback and rotates its profile credential every time it starts. Each request opens a separate Teams browser operation and closes it after use. Closing stdin or terminating the foreground process stops the listener. Teams Companion also supports its private browser pipe.
+
+The managed preview binaries provide Microsoft Graph and these separately signed-in browser profiles. Use WSL2 for browser chats on Windows. General Chromium debugger clients cannot connect to the authenticated chat port.
+
 ### On-demand and live browser chats
 
 Choose **On-demand chats** in guided setup to open the official Teams web app only when you load conversations, read a chat or send a reply. Each operation closes its browser. Refresh to see incoming messages. Choose **Live chats** to keep a dedicated browser open while connected in Teams Companion. Both options support personal and work or school profiles on macOS and Linux, including WSL2. Tenant policies can affect work sign-in.

@@ -75,6 +75,14 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
             ));
         }
     };
+    if cli.via_chat_port {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return chat_port_command(profile_arg, command, yes, out);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        return Err(AppError::Unsupported(
+            "Use the local chat port on macOS or Linux, including WSL2.".into(),
+        ));
+    }
     if desktop_unsupported(&command)
         && config::selected_backend(profile_arg)? == BackendKind::Desktop
     {
@@ -1931,6 +1939,39 @@ fn scoped_login(name: &str, profile: &Profile, yes: bool) -> Result<(), AppError
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn chat_port_command(
+    profile: Option<&str>,
+    command: Command,
+    yes: bool,
+    out: Output,
+) -> Result<(), AppError> {
+    use desktop::personal::chat_port;
+    if !yes {
+        return Err(AppError::ConfirmationRequired(
+            "On-demand chat requests can mark a conversation read. Confirm with --yes.".into(),
+        ));
+    }
+    let selected = config::load(profile)?;
+    chat_port::require_profile(&selected)?;
+    match command {
+        Command::Chats {command: ChatsCommand::List(page)}=>{
+            let mut result=chat_port::page(&selected,None,page.limit,page.cursor.as_deref())?;
+            render_conversation(&mut result,&page,out,render::chats)
+        }
+        Command::Messages{command:MessagesCommand::List{chat:Some(chat),team:None,channel:None,page}}=>{
+            let mut result=chat_port::page(&selected,Some(&chat),page.limit,page.cursor.as_deref())?;
+            render_conversation(&mut result,&page,out,render::messages)
+        }
+        Command::Messages{command:MessagesCommand::Send{chat:Some(chat),team:None,channel:None,body}}=>{
+            selected.1.require_writable()?;
+            let value=chat_port::reply(&selected,&chat,&read_body(&body)?)?;
+            out.value(&value,||"Teams confirmed the message in the selected conversation.".into())
+        }
+        _=>Err(AppError::Unsupported("The local chat port supports chats list, messages list and messages send for a selected conversation.".into()))
+    }
+}
+
 async fn desktop_connection(
     profile: Option<&str>,
     command: DesktopCommand,
@@ -1938,6 +1979,22 @@ async fn desktop_connection(
     out: Output,
 ) -> Result<(), AppError> {
     use desktop::connection::{self, Action};
+    if let DesktopCommand::ChatPort { allow_replies } = command {
+        if !yes {
+            return Err(AppError::ConfirmationRequired(
+                "Start the profile's loopback chat service explicitly with --yes.".into(),
+            ));
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return desktop::personal::chat_port::serve(config::load(profile)?, allow_replies).await;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = allow_replies;
+            return Err(AppError::Unsupported(
+                "The local chat port requires macOS or Linux, including WSL2.".into(),
+            ));
+        }
+    }
     if let DesktopCommand::PersonalSession {
         visible,
         on_demand,
@@ -1980,6 +2037,9 @@ async fn desktop_connection(
             ));
         }
     }
+    if desktop::MANAGED_PREVIEW && !matches!(&command, DesktopCommand::Login(_)) {
+        return Err(desktop::shared_connection_unavailable());
+    }
     if let DesktopCommand::Supervise { keep_alive } = &command {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         return desktop::browser::lifetime::supervise(*keep_alive).await;
@@ -1999,7 +2059,8 @@ async fn desktop_connection(
         DesktopCommand::Disconnect(args) => (Action::Disconnect, args),
         DesktopCommand::Recover(args) => (Action::Recover, args),
         DesktopCommand::ClearFlags(args) => (Action::Status, args),
-        DesktopCommand::Supervise { .. }
+        DesktopCommand::ChatPort { .. }
+        | DesktopCommand::Supervise { .. }
         | DesktopCommand::PersonalSession { .. }
         | DesktopCommand::WorkSession { .. } => {
             unreachable!("handled above")

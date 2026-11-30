@@ -47,6 +47,9 @@ fn failure(code: &str) -> AppError {
 
 /// Read installation and interop facts only; never runs the lifecycle script.
 pub async fn preflight() -> Result<(), AppError> {
+    if super::MANAGED_PREVIEW {
+        return Err(super::shared_connection_unavailable());
+    }
     super::local_prerequisites()?;
     #[cfg(target_os = "macos")]
     {
@@ -216,10 +219,17 @@ async fn powershell(
     restart: bool,
     token: Option<&str>,
 ) -> Result<Value, AppError> {
+    if super::MANAGED_PREVIEW {
+        return Err(super::shared_connection_unavailable());
+    }
     let request = json!({"action":action,"port":port,"restart":restart,"token":token});
+    #[cfg(not(feature = "managed-preview"))]
+    let management_script = include_str!("connection.ps1");
+    #[cfg(feature = "managed-preview")]
+    let management_script = "";
     let script = format!(
         "$request = ConvertFrom-Json '{request}';\n{}",
-        include_str!("connection.ps1")
+        management_script
     );
     let encoded = STANDARD.encode(
         script

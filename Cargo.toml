@@ -1,6 +1,6 @@
 [package]
 name = "teams-cli"
-version = "0.2.7"
+version = "0.2.7-rc.1"
 edition = "2024"
 rust-version = "1.90"
 description = "A Microsoft Teams CLI and TUI designed equally for humans and agents"
@@ -12,6 +12,9 @@ readme = "README.md"
 keywords = ["microsoft-teams", "cli", "tui", "graph", "agents"]
 categories = ["command-line-utilities"]
 exclude = ["DESIGN.md", "PRODUCT.md", ".local-research/**", ".impeccable/**"]
+
+[features]
+managed-preview = []
 
 [[bin]]
 name = "teams"
@@ -59,6 +62,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring"] }
+subtle = "2.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

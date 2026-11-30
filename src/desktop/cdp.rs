@@ -48,6 +48,9 @@ impl Cdp {
     /// The socket URL is rebuilt from the verified port and a validated target id,
     /// never taken from the endpoint's advertised `webSocketDebuggerUrl`.
     pub async fn connect(port: u16, target: &str) -> Result<Self, AppError> {
+        if super::MANAGED_PREVIEW {
+            return Err(super::shared_connection_unavailable());
+        }
         let failed = || AppError::Desktop("could not connect to the Teams page".into());
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_READ))

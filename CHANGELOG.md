@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.7](https://github.com/rvben/teams-cli/compare/v0.2.6...v0.2.7) - 2026-11-30
+## [0.2.7-rc.1](https://github.com/rvben/teams-cli/compare/v0.2.6...v0.2.7-rc.1) - 2026-11-30
 
 ### Added
 

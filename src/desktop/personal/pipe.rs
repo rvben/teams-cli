@@ -3,7 +3,7 @@ use crate::error::AppError;
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{net::UnixStream, process::CommandExt},
@@ -235,18 +235,27 @@ impl Browser {
     }
 
     fn read_frame(&mut self, deadline: Instant) -> Result<Value, AppError> {
-        let timeout = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|t| !t.is_zero())
-            .ok_or_else(failed)?;
-        self.reader.get_ref().set_read_timeout(Some(timeout))?;
         let mut frame = Vec::new();
-        self.reader
-            .by_ref()
-            .take(4 * 1024 * 1024)
-            .read_until(0, &mut frame)?;
-        if frame.pop() != Some(0) {
-            return Err(failed());
+        loop {
+            let timeout = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|t| !t.is_zero())
+                .ok_or_else(failed)?;
+            self.reader.get_ref().set_read_timeout(Some(timeout))?;
+            let chunk = self.reader.fill_buf()?;
+            if chunk.is_empty() {
+                return Err(failed());
+            }
+            let end = chunk.iter().position(|byte| *byte == 0);
+            let len = end.unwrap_or(chunk.len());
+            if frame.len() + len >= 4 * 1024 * 1024 {
+                return Err(failed());
+            }
+            frame.extend_from_slice(&chunk[..len]);
+            self.reader.consume(len + usize::from(end.is_some()));
+            if end.is_some() {
+                break;
+            }
         }
         serde_json::from_slice(&frame).map_err(|_| failed())
     }

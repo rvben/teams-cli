@@ -56,6 +56,14 @@ impl DesktopClientKind {
         matches!(self, Self::Dedicated | Self::OnDemand)
     }
     pub fn validate_account(self, account: DesktopAccount) -> Result<(), AppError> {
+        if crate::desktop::MANAGED_PREVIEW && !self.scoped() {
+            return Err(crate::desktop::shared_connection_unavailable());
+        }
+        if crate::desktop::MANAGED_PREVIEW && !cfg!(any(target_os = "macos", target_os = "linux")) {
+            return Err(AppError::Unsupported(
+                "Use WSL2 for on-demand or live browser profiles on Windows.".into(),
+            ));
+        }
         if self == Self::BrowserCore && account != DesktopAccount::Personal {
             return Err(AppError::Unsupported("The lightweight browser requires a personal account. Choose dedicated for work or school browser chats.".into()));
         }

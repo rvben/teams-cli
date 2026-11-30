@@ -768,6 +768,9 @@ async fn manage_inner(
     core: bool,
     cleanup: bool,
 ) -> Result<Value, AppError> {
+    if super::MANAGED_PREVIEW {
+        return Err(super::shared_connection_unavailable());
+    }
     if core && matches!(action, Action::Connect) {
         return Err(AppError::Unsupported(
             "Use an on-demand profile for lightweight chats.".into(),

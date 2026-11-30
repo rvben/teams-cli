@@ -76,6 +76,12 @@ impl Capabilities {
                 detected.browser = Availability::Blocked(reason);
             }
         }
+        if desktop::MANAGED_PREVIEW {
+            let reason = desktop::shared_connection_unavailable().to_string();
+            detected.native = Availability::Blocked(reason.clone());
+            detected.browser = Availability::Blocked(reason);
+            detected.pending.clear();
+        }
         detected
     }
 
