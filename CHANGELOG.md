@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/rvben/teams-cli/compare/v0.2.6...v0.2.7) - 2026-11-30
+
+### Added
+
+- **browser**: support on-demand and live chats in isolated Teams profiles ([0e63ce0](https://github.com/rvben/teams-cli/commit/0e63ce052342c6dddce64e30cd7c345097f423ec))
+
+### Fixed
+
+- **browser**: isolate macOS profiles and use native Keychain storage ([4177c0a](https://github.com/rvben/teams-cli/commit/4177c0a44c7d417739fcf8bf99a6c44877c57c2a))
+
 ## [0.2.6](https://github.com/rvben/teams-cli/compare/v0.2.5...v0.2.6) - 2026-10-27
 
 ### Fixed
