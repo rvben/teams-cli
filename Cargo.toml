@@ -49,7 +49,7 @@ toml = "1.2"
 url = "2.5.9"
 jiff = "0.2"
 unicode-width = "0.2"
-zip = { version = "9.6.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
