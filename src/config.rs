@@ -47,24 +47,34 @@ pub enum DesktopClientKind {
     Native,
     Browser,
     BrowserCore,
+    OnDemand,
+    Dedicated,
 }
 
 impl DesktopClientKind {
+    pub fn scoped(self) -> bool {
+        matches!(self, Self::Dedicated | Self::OnDemand)
+    }
     pub fn validate_account(self, account: DesktopAccount) -> Result<(), AppError> {
         if self == Self::BrowserCore && account != DesktopAccount::Personal {
-            return Err(AppError::Unsupported("The lightweight browser supports personal accounts only. For work/school, use --desktop-client browser --desktop-account work-school.".into()));
+            return Err(AppError::Unsupported("The lightweight browser requires a personal account. Choose dedicated for work or school browser chats.".into()));
+        }
+        if self.scoped() && account == DesktopAccount::Auto {
+            return Err(AppError::Unsupported(
+                "Choose personal or work-school explicitly for the dedicated browser.".into(),
+            ));
         }
         Ok(())
     }
     pub fn default_port(self) -> u16 {
-        if self == Self::BrowserCore {
+        if self == Self::BrowserCore || self.scoped() {
             9223
         } else {
             DEFAULT_DESKTOP_PORT
         }
     }
     pub fn default_account(self) -> DesktopAccount {
-        if self == Self::BrowserCore {
+        if self == Self::BrowserCore || self.scoped() {
             DesktopAccount::Personal
         } else {
             DesktopAccount::Auto
@@ -79,6 +89,8 @@ impl DesktopClientKind {
             Self::Native => "native",
             Self::Browser => "browser",
             Self::BrowserCore => "browser-core",
+            Self::OnDemand => "on-demand",
+            Self::Dedicated => "dedicated",
         }
     }
 }
@@ -439,8 +451,23 @@ pub fn remove_profile(name: &str) -> Result<bool, AppError> {
 
 fn read_file() -> Result<ConfigFile, AppError> {
     match std::fs::read_to_string(path()) {
-        Ok(body) => toml::from_str(&body)
-            .map_err(|e| AppError::InvalidInput(format!("cannot parse {}: {e}", path().display()))),
+        Ok(body) => {
+            let mut config: ConfigFile = toml::from_str(&body).map_err(|e| {
+                AppError::InvalidInput(format!("cannot parse {}: {e}", path().display()))
+            })?;
+            // Only dedicated preview sessions supported work accounts under this setting.
+            for profile in config.profiles.values_mut() {
+                if profile.backend == BackendKind::Desktop
+                    && profile.desktop_client == DesktopClientKind::BrowserCore
+                {
+                    profile.desktop_client = match profile.desktop_account {
+                        DesktopAccount::WorkSchool => DesktopClientKind::Dedicated,
+                        _ => DesktopClientKind::OnDemand,
+                    };
+                }
+            }
+            Ok(config)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ConfigFile::default()),
         Err(e) => Err(e.into()),
     }

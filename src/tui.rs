@@ -578,6 +578,8 @@ impl App {
         parts.push(vec![Span::styled(
             match &self.source {
                 Source::Live { backend, .. } => match backend.as_ref() {
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    TeamsBackend::BrowserChats(..) => "On-demand Teams chats",
                     TeamsBackend::Graph(_) => "Microsoft Graph",
                     TeamsBackend::Desktop(_) => "Teams desktop cache",
                 },
@@ -619,11 +621,29 @@ impl App {
         Some(if self.stale {
             dot(theme.error(), format!("stale since {at}"))
         } else {
-            dot(theme.success(), "live".into())
+            dot(
+                theme.success(),
+                if self.on_demand() {
+                    format!("loaded {at}")
+                } else {
+                    "live".into()
+                },
+            )
         })
     }
 
+    fn on_demand(&self) -> bool {
+        self.backend().is_some_and(|backend| backend.on_demand())
+    }
     fn start(&mut self) {
+        if self.on_demand() {
+            self.chats_load = Load::Ready;
+            self.notice = Notice::new(
+                Tone::Quiet,
+                "Press r to load chats. Teams may reopen your last chat and mark it read.",
+            );
+            return;
+        }
         if let Some(backend) = self.backend()
             && matches!(backend.as_ref(), TeamsBackend::Graph(_))
         {
@@ -879,7 +899,9 @@ impl App {
                             self.rebuild(None);
                         }
                         if opened && !older {
-                            self.prefetch_neighbours();
+                            if !self.on_demand() {
+                                self.prefetch_neighbours();
+                            }
                             self.synced(true);
                         }
                     }
@@ -989,7 +1011,7 @@ impl App {
                     }
                 }
                 // Even a failed send may have reached Teams, so show what the chat holds now.
-                if self.backend().is_some() {
+                if self.backend().is_some() && !self.on_demand() {
                     self.load_chats(false);
                     self.load_messages(chat, false);
                 }
@@ -1099,6 +1121,9 @@ impl App {
             );
             return;
         }
+        if self.on_demand() {
+            return;
+        }
         if self
             .selected_at
             .is_some_and(|at| at.elapsed() >= DWELL || self.focus == Focus::Thread)
@@ -1107,6 +1132,8 @@ impl App {
         }
         if let Some(backend) = self.backend() {
             let (thread_every, chats_every) = match backend.as_ref() {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                TeamsBackend::BrowserChats(..) => return,
                 TeamsBackend::Desktop(_) => DESKTOP_POLL,
                 TeamsBackend::Graph(_) => GRAPH_POLL,
             };
@@ -1165,6 +1192,16 @@ impl App {
         self.chats_polled = Instant::now();
         if matches!(self.source, Source::Live { .. }) {
             self.now = Zoned::now().with_time_zone(TimeZone::system());
+        }
+        if self.on_demand() {
+            if self.focus == Focus::Thread
+                && let Some(id) = self.selected_row().map(|row| row.id.clone())
+            {
+                self.load_messages(id, false);
+            } else {
+                self.load_chats(false);
+            }
+            return;
         }
         self.load_chats(false);
         if let Some(id) = self.selected_row().map(|row| row.id.clone())
@@ -3651,6 +3688,43 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(app.compose.as_ref().unwrap().stage == Stage::Editing);
         assert!(app.notice.text.contains("Too long to send"));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn on_demand_inbox_stays_asleep_on_startup_and_selection_dwell() {
+        let mut app = demo_app();
+        app.open_selected();
+        let selected = app.selected_row().unwrap().id.clone();
+        app.threads.retain(|chat, _| chat == &selected);
+        let profile = toml::from_str(
+            "backend = 'desktop'\ndesktop_client = 'on_demand'\ndesktop_account = 'personal'",
+        )
+        .unwrap();
+        app.source = Source::Live {
+            backend: Arc::new(TeamsBackend::BrowserChats(
+                "fixture".into(),
+                Box::new(profile),
+            )),
+            profile: "fixture".into(),
+            can_send: false,
+        };
+        app.start();
+        assert!(app.notice.text.contains("Press r"));
+        app.selected_at = Some(Instant::now() - DWELL);
+        app.chats_polled = Instant::now() - DESKTOP_POLL.1;
+        app.tick();
+        assert!(!app.fetching_chats && app.selected_at.is_some());
+        app.apply(Outcome::Messages {
+            result: Ok(demo_messages(&selected, &app.now)),
+            chat: selected,
+            older: false,
+        });
+        assert_eq!(
+            app.threads.len(),
+            1,
+            "reading one chat must not prefetch adjacent conversations"
+        );
     }
 
     #[test]

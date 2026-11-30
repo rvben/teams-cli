@@ -250,7 +250,10 @@ pub fn available_port(port: u16) -> Result<bool, AppError> {
         Err(_) => return Ok(false),
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    Ok(!crate::desktop::browser::has_saved_data(port)?)
+    let available = !crate::desktop::browser::has_saved_data(port)?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let available = true;
+    Ok(available)
 }
 
 pub fn run(
@@ -320,8 +323,23 @@ pub fn run(
                 ),
                 (
                     "4",
-                    "Lightweight browser — personal account (experimental)",
-                    capabilities.core.reason(),
+                    "On-demand chats for a personal account",
+                    capabilities.editor.reason(),
+                ),
+                (
+                    "5",
+                    "Live chats for work or school",
+                    capabilities.editor.reason(),
+                ),
+                (
+                    "6",
+                    "Live chats for a personal account",
+                    capabilities.editor.reason(),
+                ),
+                (
+                    "7",
+                    "On-demand chats for work or school",
+                    capabilities.editor.reason(),
                 ),
             ],
         )?
@@ -348,13 +366,22 @@ pub fn run(
                     DesktopAccount::Personal
                 }
             }
+            "4" | "5" | "6" | "7" => {
+                kind = if method == "4" || method == "7" {
+                    DesktopClientKind::OnDemand
+                } else {
+                    DesktopClientKind::Dedicated
+                };
+                args.no_login = true;
+                if method == "5" || method == "7" {
+                    DesktopAccount::WorkSchool
+                } else {
+                    DesktopAccount::Personal
+                }
+            }
             _ => {
                 backend = BackendKind::Desktop;
-                kind = if method == "4" {
-                    DesktopClientKind::BrowserCore
-                } else {
-                    DesktopClientKind::Browser
-                };
+                kind = DesktopClientKind::Browser;
                 DesktopAccount::Personal
             }
         }
@@ -377,15 +404,12 @@ pub fn run(
             match kind {
                 DesktopClientKind::Browser => "a separate Teams browser",
                 DesktopClientKind::BrowserCore => "the lightweight Teams browser (experimental)",
+                DesktopClientKind::Dedicated => "live chats in a dedicated browser",
+                DesktopClientKind::OnDemand =>
+                    "on-demand chats. The browser closes after each request",
                 DesktopClientKind::Native => "Teams Desktop",
             }
         )?;
-        if account == DesktopAccount::Personal
-            && kind != DesktopClientKind::BrowserCore
-            && let Some(reason) = capabilities.core.reason()
-        {
-            writeln!(output, "Lightweight browser unavailable: {reason}")?;
-        }
         if matches!(
             capabilities.availability(kind),
             Availability::Ready { download: true }
@@ -567,6 +591,8 @@ pub fn run(
                 profile.desktop_port
             } else if let Some(port) = pending_port {
                 port
+            } else if kind.scoped() {
+                kind.default_port()
             } else if kind.is_browser() {
                 let preferred = if account == DesktopAccount::WorkSchool {
                     9224
@@ -605,7 +631,13 @@ pub fn run(
         args.allow_send = access == "1" && backend == BackendKind::Desktop;
     }
     let browser_confirmed = backend == BackendKind::Desktop && kind.is_browser();
-    if browser_confirmed {
+    if kind.scoped() {
+        args.no_login = true;
+        writeln!(
+            output,
+            "Open this profile in Teams Companion to sign in and connect to browser chats."
+        )?;
+    } else if browser_confirmed {
         writeln!(
             output,
             "\nA separate Teams browser will open for sign-in. After setup, `teams` reopens\nyour saved session and inbox. Your usual browser and Teams app stay separate.\nSome organisations need the browser window to stay open.\n\nWhile connected, other programs running as you can access this Teams session,\nincluding reading and sending messages. `teams desktop disconnect` closes it.\n"
@@ -651,7 +683,8 @@ mod tests {
             graph: Availability::Ready { download: false },
             pending: Vec::new(),
             browser: Availability::Ready { download: false },
-            core: Availability::Ready { download: false },
+            companion_setup: false,
+            editor: Availability::Ready { download: false },
             native: Availability::Ready { download: false },
             graph_device_code: false,
         }
@@ -734,6 +767,16 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn available_windows_port_requires_a_free_loopback_listener() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(!available_port(port).unwrap());
+        drop(listener);
+        assert!(available_port(port).unwrap());
+    }
+
     #[test]
     fn work_setup_chooses_its_browser_and_avoids_reserved_ports_and_old_data() {
         let profiles = BTreeMap::from([(
@@ -769,14 +812,59 @@ mod tests {
     }
 
     #[test]
-    fn personal_setup_requires_explicit_send_choice_and_reuses_compatible_profile() {
+    fn guided_editor_profile_can_use_a_full_browser_without_a_headless_shell() {
+        let mut caps = capabilities();
+        caps.browser = Availability::Blocked("No regular browser is configured.".into());
+        let mut out = Vec::new();
+        let plan = run(
+            args(&[]),
+            &caps,
+            None,
+            &BTreeMap::new(),
+            &mut &b"3\n5\n2\n"[..],
+            &mut out,
+            |_| Ok(true),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.args.desktop_client, Some(DesktopClientKind::Dedicated));
+        assert_eq!(plan.args.desktop_account, Some(DesktopAccount::WorkSchool));
+        assert!(plan.args.no_login && !plan.args.auto_start);
+    }
+
+    #[test]
+    fn companion_personal_setup_keeps_existing_lightweight_profile_separate() {
+        let mut caps = capabilities();
+        caps.companion_setup = true;
         let profiles = BTreeMap::from([(
             "personal".into(),
             profile(
                 DesktopClientKind::BrowserCore,
                 DesktopAccount::Personal,
-                19300,
+                9223,
             ),
+        )]);
+        let plan = run(
+            args(&[]),
+            &caps,
+            None,
+            &profiles,
+            &mut &b"2\n2\n"[..],
+            &mut Vec::new(),
+            |_| panic!("dedicated sessions have no listening port"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(plan.name, "personal");
+        assert_eq!(plan.args.desktop_client, Some(DesktopClientKind::Dedicated));
+        assert!(plan.args.no_login && !plan.args.auto_start);
+    }
+
+    #[test]
+    fn personal_setup_requires_explicit_send_choice_and_reuses_compatible_profile() {
+        let profiles = BTreeMap::from([(
+            "personal".into(),
+            profile(DesktopClientKind::OnDemand, DesktopAccount::Personal, 19300),
         )]);
         let plan = run(
             args(&[]),
@@ -881,7 +969,7 @@ mod tests {
     fn windows_options_cannot_select_a_browser_even_by_typing_its_hidden_number() {
         let mut caps = capabilities();
         caps.browser = Availability::Blocked("Run inside WSL2 for browser mode.".into());
-        caps.core = caps.browser.clone();
+        caps.editor = caps.browser.clone();
         let mut output = vec![];
         let plan = run(
             args(&[]),
@@ -909,7 +997,8 @@ mod tests {
             graph: Availability::Ready { download: false },
             pending: Vec::new(),
             browser: Availability::Blocked("Enable a graphical display.".into()),
-            core: Availability::Blocked("Enable a graphical display.".into()),
+            companion_setup: false,
+            editor: Availability::Blocked("Enable a graphical display.".into()),
             native: Availability::Blocked("Teams Desktop needs Windows interop.".into()),
             graph_device_code: true,
         };
@@ -947,10 +1036,10 @@ mod tests {
     }
 
     #[test]
-    fn personal_falls_back_to_full_browser_when_core_has_no_compatible_download() {
+    fn personal_falls_back_to_full_browser_when_on_demand_is_unavailable() {
         let mut caps = capabilities();
-        caps.core =
-            Availability::Blocked("No matching browser pair exists for this platform.".into());
+        caps.editor =
+            Availability::Blocked("No supported browser download for this platform.".into());
         let plan = run(
             args(&[]),
             &caps,
@@ -1016,23 +1105,22 @@ mod tests {
     }
 
     #[test]
-    fn lightweight_download_is_disclosed_before_consent() {
+    fn on_demand_setup_discloses_download_and_saves_without_launching() {
         let mut caps = capabilities();
-        caps.core = Availability::Ready { download: true };
+        caps.editor = Availability::Ready { download: true };
         let mut output = vec![];
-        assert!(
-            run(
-                args(&[]),
-                &caps,
-                None,
-                &BTreeMap::new(),
-                &mut "2\n2\nn\n".as_bytes(),
-                &mut output,
-                |_| Ok(true)
-            )
-            .unwrap()
-            .is_none()
-        );
+        let plan = run(
+            args(&[]),
+            &caps,
+            None,
+            &BTreeMap::new(),
+            &mut "2\n2\n".as_bytes(),
+            &mut output,
+            |_| panic!("no listening port"),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(plan.args.no_login && !plan.args.auto_start);
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("download from Google after you confirm"));
     }

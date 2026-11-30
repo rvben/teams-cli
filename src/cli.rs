@@ -294,6 +294,34 @@ pub struct TuiArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DesktopCommand {
+    /// Open the personal Teams web app for scoped rendered-chat requests over stdin.
+    PersonalSession {
+        /// Show the dedicated browser for interactive sign-in.
+        #[arg(long)]
+        visible: bool,
+        /// Require the on-demand profile and end after one chat operation.
+        #[arg(long)]
+        on_demand: bool,
+        /// Require the saved profile storage port selected by the caller.
+        #[arg(long)]
+        expected_port: Option<u16>,
+        #[arg(long, hide = true, requires = "visible")]
+        sign_in_worker: bool,
+    },
+    /// Open the work or school Teams web app for scoped rendered-chat requests over stdin.
+    WorkSession {
+        /// Show the dedicated browser for interactive sign-in.
+        #[arg(long)]
+        visible: bool,
+        /// Require the on-demand profile and end after one chat operation.
+        #[arg(long)]
+        on_demand: bool,
+        /// Require the saved profile storage port selected by the caller.
+        #[arg(long)]
+        expected_port: Option<u16>,
+        #[arg(long, hide = true, requires = "visible")]
+        sign_in_worker: bool,
+    },
     /// Supervise application-owned browsers until stdin closes (integration protocol)
     Supervise {
         /// Preserve newly started browsers after the application exits

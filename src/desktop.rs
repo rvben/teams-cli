@@ -25,11 +25,11 @@ use crate::config::{DesktopAccount, DesktopClientKind, Profile};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod browser;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod browser_core;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod browser_install;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod browser_setup;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod personal;
 use crate::{error::AppError, graph::Page};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -264,6 +264,9 @@ impl DesktopClient {
         kind: DesktopClientKind,
     ) -> Result<Self, AppError> {
         kind.validate_account(account)?;
+        if kind.scoped() {
+            return Err(AppError::Unsupported("This command is unavailable on a dedicated browser profile. Use chats list, messages list, messages send, or a dedicated session in Teams Companion.".into()));
+        }
         let mut client = Self::with_account(port, account)?;
         if kind.is_browser() && !cfg!(any(target_os = "macos", target_os = "linux")) {
             return Err(AppError::Unsupported(

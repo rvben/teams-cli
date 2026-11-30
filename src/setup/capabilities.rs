@@ -28,7 +28,8 @@ pub struct Capabilities {
     pub graph: Availability,
     pub pending: Vec<crate::config::PendingBrowserSetup>,
     pub browser: Availability,
-    pub core: Availability,
+    pub editor: Availability,
+    pub companion_setup: bool,
     pub native: Availability,
     pub graph_device_code: bool,
 }
@@ -36,13 +37,13 @@ pub struct Capabilities {
 impl Capabilities {
     pub async fn detect() -> Self {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let (browser, core, native) = tokio::join!(
+        let (browser, editor, native) = tokio::join!(
             desktop::browser::preflight(false),
-            desktop::browser::preflight(true),
+            desktop::browser::editor_preflight(),
             desktop::connection::preflight(),
         );
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let (browser, core, native) = {
+        let (browser, editor, native) = {
             let unavailable = || {
                 Err(AppError::Unsupported(
                 "Browser mode needs macOS, Linux or WSL2. On Windows, run `teams init` inside WSL2.".into()))
@@ -53,12 +54,15 @@ impl Capabilities {
                 desktop::connection::preflight().await,
             )
         };
+        let companion_setup =
+            std::env::var_os("TEAMS_COMPANION_SETUP").as_deref() == Some(std::ffi::OsStr::new("1"));
         #[allow(unused_mut)] // Only Unix has pending browser setup records.
         let mut detected = Self {
             graph: graph_availability(|key| std::env::var_os(key)),
             pending: Vec::new(),
             browser: Availability::from_check(browser),
-            core: Availability::from_check(core),
+            editor: Availability::from_check(editor),
+            companion_setup,
             native: Availability::from_check(native.map(|()| false)),
             graph_device_code: graph_device_code_needed(),
         };
@@ -69,8 +73,7 @@ impl Capabilities {
                 let reason = format!(
                     "{error} Check the browser setup records before retrying; no saved sign-in was changed."
                 );
-                detected.browser = Availability::Blocked(reason.clone());
-                detected.core = Availability::Blocked(reason);
+                detected.browser = Availability::Blocked(reason);
             }
         }
         detected
@@ -79,15 +82,19 @@ impl Capabilities {
     pub fn availability(&self, kind: DesktopClientKind) -> &Availability {
         match kind {
             DesktopClientKind::Browser => &self.browser,
-            DesktopClientKind::BrowserCore => &self.core,
+            DesktopClientKind::BrowserCore => &self.editor,
+            DesktopClientKind::OnDemand | DesktopClientKind::Dedicated => &self.editor,
             DesktopClientKind::Native => &self.native,
         }
     }
 
     pub fn preferred(&self, personal: bool) -> Option<DesktopClientKind> {
-        use DesktopClientKind::{Browser, BrowserCore, Native};
+        use DesktopClientKind::{Browser, Native, OnDemand};
+        if personal && self.companion_setup && self.editor.reason().is_none() {
+            return Some(DesktopClientKind::Dedicated);
+        }
         let preference: &[_] = if personal {
-            &[BrowserCore, Browser, Native]
+            &[OnDemand, Browser, Native]
         } else {
             &[Browser, Native]
         };

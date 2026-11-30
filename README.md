@@ -66,7 +66,7 @@ teams
 ```
 
 On macOS, Linux and WSL2, work/school setup prefers a dedicated browser; personal
-setup prefers the lightweight browser. Missing display support, missing executables,
+setup prefers on-demand chats in the CLI and live chats in Teams Companion. Missing display support, missing executables,
 invalid browser overrides and unavailable matching downloads are checked before
 selection. Personal can use a full browser or Teams Desktop when lightweight mode
 is unavailable. Work/school can use Teams Desktop or Microsoft Graph when needed.
@@ -81,8 +81,7 @@ the browser visible; minimise it instead of closing it. WSL2 needs WSLg for sign
 On native Windows, browser options are unavailable; use Teams Desktop or run inside
 WSL2 for browser mode.
 
-Guided setup saves connection settings only after a successful chat read, including
-Graph profiles. If sending was requested, desktop/browser setup also probes the
+Guided setup for Graph, native Teams and regular browser profiles verifies a chat read before saving. On-demand and live profiles are saved before their dedicated first sign-in. If sending was requested, desktop/browser setup also probes the
 send interface without sending a message. If that fails, you can explicitly continue
 read-only; setup never silently downgrades your choice. A successful probe establishes
 that the interface is available, while delivery and organisation policies are checked
@@ -120,10 +119,7 @@ teams init --profile work --backend desktop --desktop-client browser \
 ```
 
 Browser profiles default to read-only; add `--allow-send` to enable sending.
-Existing profiles retain their connection behaviour unless you opt in with setup
-or `--auto-start`. CLI reads, JSON output, demo mode and snapshots never start a
-browser automatically. See [lightweight browser setup](#low-memory-browser-client-experimental)
-for personal-account compatibility limits.
+Regular browser profiles can opt into automatic startup. On-demand profiles open Teams for an explicit read or reply. See [on-demand and live browser chats](#on-demand-and-live-browser-chats).
 
 For Microsoft Graph profiles, browser PKCE is the default when a local browser is available. The browser talks directly to Microsoft, and the CLI never receives or stores your password. Normal Graph sign-in requests these delegated scopes:
 
@@ -572,73 +568,41 @@ without signing in, but live Teams Web reads, sends, session persistence and MFA
 recovery still require validation on a signed-in machine. Existing native Teams
 validation does not establish browser-client compatibility.
 
-### Low-memory browser client (experimental)
+### Browser chat sessions for editor integrations
 
-`--desktop-client browser-core` keeps the authenticated Teams data runtime without
-starting the main UI. It supports personal accounts only and requires the
-exact Teams Personal bootstrap build validated by this CLI. Unknown builds fail
-with `desktop_error`; the CLI does not fall back to old cache data or the full UI.
-Use `--desktop-client browser` on a separate port for the full web client.
+On macOS, Linux and WSL2, an editor can open the official Teams web app in a dedicated browser. Choose the `dedicated` client. Use `desktop personal-session` for a personal profile or `desktop work-session` for a work or school profile. Each account type has a separate sign-in directory. Ask the user to connect before starting a session. Teams can reopen the last conversation and mark messages read while it is open.
 
-Start with one command:
 
-```console
-teams init --profile core --backend desktop --desktop-client browser-core
+```sh
+teams --profile personal init --backend desktop --desktop-client dedicated --desktop-account personal
+teams --json --profile personal --yes desktop personal-session
 ```
 
-On first setup, the CLI downloads Chrome for Testing from Google's Stable channel.
-Linux also downloads a matching headless shell. The CLI opens a separate sign-in
-window and hides it once chats are readable. It verifies the hidden session before
-saving your CLI profile. Core mode defaults to a personal account, port **9223**,
-and read-only access; add `--allow-send` to enable sending. Your normal browser,
-its profile, and the native Teams connection on port 9222 are left alone.
+For an existing full Chromium installation, set `TEAMS_DESKTOP_BROWSER` to its absolute executable path. The editor session uses that executable for both visible and hidden operation, including on WSL2.
 
-Browser binaries and sign-in state live in a private `teams-cli/browser` data
-directory. The installed runtime is reused offline and is not silently updated while
-sessions are running. Allow a few GiB for installation and saved browser data.
-Setup removes the downloaded ZIP files after extraction. Linux/WSL2 need a
-desktop display (WSLg on WSL2) for initial sign-in.
+Add `--visible` for interactive sign-in. This opens the Teams website directly. Close the session and reconnect headlessly to read conversations. Closing stdin closes the browser and retains the dedicated sign-in. A headless session uses the same profile. The CLI writes a protocol version on the first line of stdout, then accepts one JSON request per line. `chats` lists the currently rendered rows. `open` selects a chat by its returned ID. `history` reads the selected conversation. A writable profile also accepts `send` with the selected chat ID and a plain-text body. An unconfirmed send needs review in Teams before retrying. Run `teams schema --command "desktop personal-session"` for the command contract.
+
+Personal and work or school profiles configured with `--desktop-client dedicated` use the same saved sign-in for ordinary CLI chat commands. `teams --profile work --yes chats list` lists the rendered rows. Use `messages list --chat` for a selected conversation. Opening Teams can mark the last chat read. Disconnect that profile in the editor before using it from another process. History covers the visible messages and has no continuation cursor.
+
+The dedicated browser renders the Teams web interface even when its window is
+hidden. History covers the messages Teams has rendered in the selected chat.
+In one macOS Apple Silicon session with a personal self-chat open, the browser
+and its child processes used about 1.0 to 1.2 GiB of combined physical memory
+across three samples in the first minute. Closing the session ends those
+processes. Account size, platform, and time since startup can affect the result.
+
+### On-demand and live browser chats
+
+Choose **On-demand chats** in guided setup to open the official Teams web app only when you load conversations, read a chat or send a reply. Each operation closes its browser. Refresh to see incoming messages. Choose **Live chats** to keep a dedicated browser open while connected in Teams Companion. Both options support personal and work or school profiles on macOS and Linux, including WSL2. Tenant policies can affect work sign-in.
 
 ```console
-teams --profile core desktop login       # Sign in again; automatically hide afterward
-teams --profile core desktop disconnect  # Stop the browser; retain sign-in
-teams --profile core desktop connect     # Start hidden using the saved session
-teams --profile core desktop status      # Inspect process and recovery state
+teams init --profile personal --backend desktop --desktop-client on-demand --desktop-account personal
+teams --profile personal --yes chats list
 ```
 
-An interrupted sign-in retains the dedicated window and profile. Rerun `desktop
-login` to finish; an expired hidden session can use the same command. A stale
-process record is recovered automatically only when its port has no listener;
-unrelated or changed processes are refused. `desktop recover` preserves sign-in
-and can close only a verified managed browser. The status command does not prove
-that you are signed in; `chats list` or `doctor` verifies message access.
+For first sign-in, run `teams --profile personal desktop login`, or select the profile in Teams Companion and choose **Sign in to browser chats**. Teams may reopen the last conversation and mark it read. Linux and WSL2 need a graphical display for this step. After sign-in the CLI uses a hidden full browser and a private pipe. The profile stores sign-in separately for each account and CLI profile. Sending requires a writable profile and explicit confirmation.
 
-On macOS, set `TEAMS_DESKTOP_BROWSER` to the full browser executable to override
-the download. Both modes use that executable and its Keychain settings. Use a
-trusted full browser. An older installation can keep its unused headless shell.
-On Linux, set both `TEAMS_DESKTOP_BROWSER` and `TEAMS_DESKTOP_HEADLESS_BROWSER`
-to absolute paths to matching executables, or leave both unset. `TEAMS_DESKTOP_BROWSER_DATA_DIR`
-changes the private data location. Keep these settings stable while a session is
-running. Unknown Teams builds are refused; use the full `browser` client on its
-own port if your Teams build is not yet supported.
-
-On macOS, the lightweight client uses the native Keychain for both visible and
-hidden sessions. The regular and lightweight browser clients each have their own
-profile folder. If you used either client with CLI 0.2.6 or earlier, run
-`teams --profile <name> desktop disconnect` with that version before upgrading.
-Then sign in once per browser profile. The old folder stays at `<port>/profile`
-under the browser data directory. It contains sensitive sign-in data.
-If you already upgraded with an active or interrupted session, use the previous
-CLI to disconnect the browser or run `desktop recover` for that profile.
-
-The standalone headless shell measured about **307 MiB after collection and 322 MiB idle**
-of summed browser process physical footprint on macOS with a personal account.
-Signed-in reads, visible-to-headless login, sending/readback and incoming updates
-from a second verified client passed with that shell. The macOS full browser has
-yet to be measured. Startup peaks, large accounts, overnight use, reconnect/MFA and
-Linux/WSL2 signed-in operation still need validation. Size-oriented V8 settings may
-trade CPU for memory. Avatar fields may be absent because UI photos are not loaded.
-Sending still requires `init --allow-send` and the existing send confirmation.
+Existing personal `browser-core` profiles use on-demand chats after upgrading and need one sign-in to their dedicated browser. Stop any running legacy browser before upgrading, or use `desktop recover --desktop-client browser-core --port <previous-port>` to recover it. The regular `browser` client retains its separate debugging-port connection.
 
 ## Graph boundaries
 

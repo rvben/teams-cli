@@ -3,7 +3,7 @@ use super::MAX_READ;
 use crate::error::AppError;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
@@ -16,7 +16,6 @@ const EVALUATE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Cdp {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
-    events: VecDeque<Value>,
 }
 
 impl Cdp {
@@ -49,20 +48,10 @@ impl Cdp {
     /// The socket URL is rebuilt from the verified port and a validated target id,
     /// never taken from the endpoint's advertised `webSocketDebuggerUrl`.
     pub async fn connect(port: u16, target: &str) -> Result<Self, AppError> {
-        Self::connect_limit(port, target, MAX_READ).await
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(super) async fn connect_bootstrap(port: u16, target: &str) -> Result<Self, AppError> {
-        // Pinned public bootstrap sources exceed ordinary cache-read limits.
-        Self::connect_limit(port, target, 32 * 1024 * 1024).await
-    }
-
-    async fn connect_limit(port: u16, target: &str, limit: usize) -> Result<Self, AppError> {
         let failed = || AppError::Desktop("could not connect to the Teams page".into());
         let config = WebSocketConfig::default()
-            .max_message_size(Some(limit))
-            .max_frame_size(Some(limit));
+            .max_message_size(Some(MAX_READ))
+            .max_frame_size(Some(MAX_READ));
         let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
         let (socket, _) = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -71,11 +60,7 @@ impl Cdp {
         .await
         .map_err(|_| failed())?
         .map_err(|_| failed())?;
-        Ok(Self {
-            socket,
-            next_id: 0,
-            events: VecDeque::new(),
-        })
+        Ok(Self { socket, next_id: 0 })
     }
 
     /// Returns the `Runtime.evaluate` result object, including any `exceptionDetails`.
@@ -115,7 +100,6 @@ impl Cdp {
                     continue;
                 };
                 if reply["id"] != id {
-                    self.queue_event(reply)?;
                     continue;
                 }
                 return match reply.get("result") {
@@ -129,49 +113,6 @@ impl Cdp {
         })
         .await
         .map_err(|_| AppError::Desktop("the Teams page did not answer in time".into()))?
-    }
-
-    fn queue_event(&mut self, value: Value) -> Result<(), AppError> {
-        if value["method"] == "Fetch.requestPaused" {
-            if self.events.len() >= 128 {
-                return Err(AppError::Desktop(
-                    "too many paused bootstrap requests".into(),
-                ));
-            }
-            self.events.push_back(value);
-        }
-        Ok(())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(super) async fn next_event(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<Option<Value>, AppError> {
-        if let Some(value) = self.events.pop_front() {
-            return Ok(Some(value));
-        }
-        match tokio::time::timeout(timeout, async {
-            while let Some(message) = self.socket.next().await {
-                let Message::Text(text) =
-                    message.map_err(|_| AppError::Desktop("bootstrap socket closed".into()))?
-                else {
-                    continue;
-                };
-                if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    self.queue_event(value)?;
-                    if let Some(value) = self.events.pop_front() {
-                        return Ok(Some(value));
-                    }
-                }
-            }
-            Err(AppError::Desktop("bootstrap socket closed".into()))
-        })
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Ok(None),
-        }
     }
 }
 

@@ -681,13 +681,13 @@ fn core_client_is_explicit_and_requires_personal_account_before_launch() {
         .success();
     let output = cli(&temp).args(["config", "show"]).output().unwrap();
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["desktop_client"], "browser_core");
+    assert_eq!(value["desktop_client"], "on_demand");
     assert_eq!(value["desktop_account"], "personal");
     assert_eq!(value["desktop_port"], 9223);
     assert_eq!(value["read_only"], true);
     let output = cli(&temp).args(["desktop", "connect"]).output().unwrap();
     let value: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(value["error"]["kind"], "confirmation_required");
+    assert_eq!(value["error"]["kind"], "unsupported");
     let invalid = tempfile::tempdir().unwrap();
     let output = cli(&invalid)
         .args([
@@ -697,7 +697,7 @@ fn core_client_is_explicit_and_requires_personal_account_before_launch() {
             "--desktop-client",
             "browser-core",
             "--desktop-account",
-            "work-school",
+            "auto",
             "--no-login",
         ])
         .output()
@@ -706,4 +706,43 @@ fn core_client_is_explicit_and_requires_personal_account_before_launch() {
     let value: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(value["error"]["kind"], "unsupported");
     assert!(!invalid.path().join("teams/config.toml").exists());
+}
+
+#[test]
+fn previous_core_profiles_keep_their_account_route_and_saved_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("teams");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let saved = r#"
+[profiles.personal]
+backend = "desktop"
+desktop_client = "browser_core"
+desktop_account = "personal"
+desktop_port = 19231
+read_only = true
+
+[profiles.work]
+backend = "desktop"
+desktop_client = "browser_core"
+desktop_account = "work_school"
+desktop_port = 19232
+allow_send = true
+"#;
+    std::fs::write(&path, saved).unwrap();
+    for (profile, client, port, read_only) in [
+        ("personal", "on_demand", 19231, true),
+        ("work", "dedicated", 19232, false),
+    ] {
+        let output = cli(&temp)
+            .args(["--json", "--profile", profile, "config", "show"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let config: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(config["desktop_client"], client);
+        assert_eq!(config["desktop_port"], port);
+        assert_eq!(config["read_only"], read_only);
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), saved);
 }

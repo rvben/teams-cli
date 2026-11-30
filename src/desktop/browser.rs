@@ -73,7 +73,7 @@ pub(super) fn data_directory() -> Result<PathBuf, AppError> {
     Ok(base)
 }
 
-fn directory(port: u16) -> Result<PathBuf, AppError> {
+pub(super) fn directory(port: u16) -> Result<PathBuf, AppError> {
     Ok(data_directory()?.join(port.to_string()))
 }
 
@@ -161,6 +161,15 @@ fn display_prerequisites() -> Result<(), AppError> {
         ));
     }
     Ok(())
+}
+
+/// The editor owns the full browser and does not require a separate shell executable.
+pub async fn editor_preflight() -> Result<bool, AppError> {
+    display_prerequisites()?;
+    if super::browser_install::editor_override()?.is_some() {
+        return Ok(false);
+    }
+    super::browser_install::preflight().await
 }
 
 /// Local prerequisites and (only if needed) public download metadata. No profile is created.
@@ -760,7 +769,9 @@ async fn manage_inner(
     cleanup: bool,
 ) -> Result<Value, AppError> {
     if core && matches!(action, Action::Connect) {
-        super::browser_install::ensure().await?;
+        return Err(AppError::Unsupported(
+            "Use an on-demand profile for lightweight chats.".into(),
+        ));
     }
     let dir = directory(port)?;
     prepare_directory(&dir)?;
@@ -931,21 +942,7 @@ async fn manage_inner(
                 )));
             }
             let current = state.as_mut().expect("browser state");
-            if core && !visible && current.phase != "core_ready" {
-                let targets = super::fill_metadata(&mut ConnectionMetadata::empty(port)).await;
-                let pages: Vec<_> = targets.iter().filter(|t| t["type"] == "page").collect();
-                let target = pages
-                    .first()
-                    .filter(|_| pages.len() == 1)
-                    .and_then(|t| t["id"].as_str().filter(|id| super::valid_id(id)))
-                    .ok_or_else(|| {
-                        failed("core startup requires exactly one managed browser page")
-                    })?;
-                super::browser_core::start(port, target).await?;
-                current.phase = "core_ready".into();
-            } else if !core || visible {
-                current.phase = "active".into();
-            }
+            current.phase = "active".into();
             save(&dir, current)?;
         }
         Action::Disconnect | Action::Recover => {

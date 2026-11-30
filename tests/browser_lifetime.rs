@@ -158,6 +158,15 @@ impl Browser {
             .local_addr()
             .unwrap()
             .port();
+        Self::with_profile_port(base, clients, auto_close, folder, port)
+    }
+    fn with_profile_port(
+        base: &Path,
+        clients: &[&str],
+        auto_close: bool,
+        folder: &str,
+        port: u16,
+    ) -> Self {
         let dir = base.join(port.to_string());
         mkdir(&dir);
         mkdir(&dir.join(folder));
@@ -992,12 +1001,11 @@ fn interrupted_helper_cleanup(reconnect: bool) {
 fn an_os_verified_browser_with_an_unresponsive_http_endpoint_is_stopped() {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     let base = tempfile::tempdir().unwrap();
-    let mut browser = Browser::new(base.path(), &[], true);
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let mut browser = Browser::with_profile_port(base.path(), &[], true, PROFILE_NAME, port);
     browser.process.0.kill().unwrap();
     browser.process.0.wait().unwrap();
-    let socket =
-        std::net::TcpListener::bind(("127.0.0.1", browser.state["port"].as_u64().unwrap() as u16))
-            .unwrap();
     let fd = socket.as_raw_fd();
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", "read line", "browser"])

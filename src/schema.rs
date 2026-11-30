@@ -157,7 +157,10 @@ fn command_errors(name: &str) -> &'static [&'static str] {
             "desktop_error",
         ],
         "messages status" => &["unsupported", "desktop_error"],
-        "desktop status" | "desktop supervise" => &["desktop_error", "unsupported"],
+        "desktop status"
+        | "desktop supervise"
+        | "desktop personal-session"
+        | "desktop work-session" => &["desktop_error", "unsupported"],
         "desktop login" | "desktop connect" | "desktop disconnect" | "desktop recover" => {
             &["desktop_error", "unsupported", "confirmation_required"]
         }
@@ -220,6 +223,14 @@ fn example(name: &str) -> Value {
             None,
         ),
         "desktop supervise" => (&["desktop", "supervise"], Some("")),
+        "desktop work-session" => (
+            &["desktop", "work-session", "--json", "--yes"],
+            Some("{\"op\":\"close\"}\n"),
+        ),
+        "desktop personal-session" => (
+            &["desktop", "personal-session", "--json", "--yes"],
+            Some("{\"op\":\"close\"}\n"),
+        ),
         "desktop status" => (&["desktop", "status", "--port", "9222"], None),
         "desktop login" => (
             &["desktop", "login", "--desktop-client", "browser", "--yes"],
@@ -281,9 +292,9 @@ pub fn generate(command_filter: Option<&str>) -> Value {
             );
             value["args"] = json!([
                 {"name":"--backend","type":"string","enum":["graph","desktop"],"default":"graph","description":"Connection method; default Graph in scripts, guided account selection in a terminal with no connection flags"},
-                {"name":"--desktop-port","type":"integer","description":"Loopback endpoint port (desktop only; native/browser default 9222, browser-core default 9223)","x-minimum":1024,"x-maximum":65535},
-                {"name":"--desktop-client","type":"string","enum":["native","browser","browser-core"],"default":"native","description":"Native Teams, installed Chrome/Edge, or a managed lightweight browser; core defaults to personal and downloads its browser runtime on first sign-in"},
-                {"name":"--desktop-account","type":"string","enum":["auto","personal","work-school"],"default":"auto","description":"Select the Teams account surface; defaults to personal for browser-core, auto otherwise; multiple cached accounts remain unsupported"},
+                {"name":"--desktop-port","type":"integer","description":"Loopback endpoint port (desktop only; native/browser default 9222, browser-core default 9223; dedicated uses this number only for profile storage)","x-minimum":1024,"x-maximum":65535},
+                {"name":"--desktop-client","type":"string","enum":["native","browser","browser-core","on-demand","dedicated"],"default":"native","description":"Native Teams, a full browser, on-demand chats (browser-core alias), or live chats in a dedicated browser"},
+                {"name":"--desktop-account","type":"string","enum":["auto","personal","work-school"],"default":"auto","description":"Select the Teams account surface; defaults to personal for browser-core, on-demand and dedicated, auto otherwise; multiple cached accounts remain unsupported"},
                 arg(
                     "--client-id",
                     "string",
@@ -717,7 +728,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
                 nullable_field("browser_profile", "string"),
             ],
         );
-        value["args"] = json!([{"name":"--desktop-client","type":"string","enum":["native","browser","browser-core"],"description":"Override the configured desktop client"},{"name":"--port","type":"integer","x-minimum":1024,"x-maximum":65535,"description":"Override selected profile port"}]);
+        value["args"] = json!([{"name":"--desktop-client","type":"string","enum":["native","browser","browser-core","on-demand","dedicated"],"description":"Override the configured desktop client"},{"name":"--port","type":"integer","x-minimum":1024,"x-maximum":65535,"description":"Override selected profile port"}]);
         if name == "desktop connect" {
             value["args"].as_array_mut().expect("args").push(arg(
                 "--visible",
@@ -745,6 +756,18 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         "Preserve newly started browsers after the application exits"
     )]);
     commands.push(supervise);
+    for (name, surface) in [
+        ("desktop personal-session", "personal"),
+        ("desktop work-session", "work or school"),
+    ] {
+        commands.push(json!({
+        "name":name,
+        "description":format!("Start the official {surface} Teams web app in a dedicated browser. Teams may reopen the last chat and mark it read. Reads rendered chats for one JSON-lines caller until stdin closes."),
+        "effects":"non_idempotent", "output_kind":"opaque", "media_type":"application/x-ndjson",
+        "confirmation_bypass_arg":"--yes", "args":[arg("--visible","boolean","Show the dedicated browser for sign-in"),arg("--on-demand","boolean","Require an on-demand profile. Close after one list, history or send."),arg("--expected-port","integer","Require this saved profile storage port before opening the browser")],
+        "requires_tty":false
+    }));
+    }
     for command in &mut commands {
         let name = command["name"].as_str().unwrap_or_default().to_string();
         let mut errors = vec!["invalid_input", "unexpected_error"];
@@ -756,10 +779,13 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         }
         command["extensions"] = json!({"backends": match command["name"].as_str().unwrap_or_default() {
             "auth login" | "auth logout" | "whoami" | "list" | "channels list" => vec!["graph"],
-            "desktop status" | "desktop login" | "desktop connect" | "desktop disconnect" | "desktop recover" | "desktop supervise" | "messages status" => vec!["desktop"],
+            "desktop status" | "desktop login" | "desktop connect" | "desktop disconnect" | "desktop recover" | "desktop supervise" | "desktop personal-session" | "desktop work-session" | "messages status" => vec!["desktop"],
             _ => vec!["graph", "desktop"],
         }});
         match command["name"].as_str().unwrap_or_default() {
+            "desktop personal-session" | "desktop work-session" => {
+                command["extensions"]["protocol"] = json!({"version":1,"transport":"stdio","on_demand":true,"requests":["chats","open","history","send","close"],"send":"One submission to the selected chat. Requires a writable profile. Never retry an unknown outcome.","history":"Only the explicitly opened chat can be read. Both lists contain only rows presently rendered in Teams."});
+            }
             "desktop supervise" => {
                 command["extensions"]["stdin_lifetime"] = json!(true);
             }
@@ -848,7 +874,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
 pub fn backend_capabilities() -> Value {
     json!({
         "graph":{"default":true,"authentication":"delegated_oauth","api":"Microsoft Graph v1.0","account_types":["Microsoft 365 work or school"]},
-        "desktop":{"experimental":true,"read_only_by_default":true,"platforms":["macos","windows","wsl","linux"],"clients":{"native":["macos","windows","wsl"],"browser":["macos","linux","wsl"],"browser-core":["macos","linux","wsl"]},"browser_validation":"experimental; the previous macOS headless-shell runtime was validated with a personal account","browser_core":{"account_types":["personal"],"bootstrap":"build-pinned; unknown builds refused","browser_versions":"Chrome for Testing on macOS (full browser override); matching Chrome for Testing and chrome-headless-shell on Linux (both path overrides required)","live_validation":[]},
+        "desktop":{"experimental":true,"read_only_by_default":true,"platforms":["macos","windows","wsl","linux"],"clients":{"native":["macos","windows","wsl"],"browser":["macos","linux","wsl"],"browser-core":["macos","linux","wsl"],"on-demand":["macos","linux","wsl"],"dedicated":["macos","linux","wsl"]},"dedicated":{"account_types":["personal","work-school"],"sessions":{"personal":"desktop personal-session","work-school":"desktop work-session"},"transport":"private_pipe","history":"rendered_rows","pagination":false},"on_demand":{"account_types":["personal","work-school"],"transport":"private_pipe","background_updates":false,"browser_core_alias":true},
             "account_types":["Microsoft 365 work or school","personal Microsoft accounts"],"account_selection":"account_type_then_single_account_only",
             "authentication":"teams_desktop_session_unverified","supported":["configuration","connection metadata","doctor","auth status","managed connect/status/disconnect/recover","delivery reconciliation by client message ID","people search","create or reuse one-to-one chats (opt-in)","chats (macos, windows, wsl; browser also on linux)","chat messages (macos, windows, wsl; browser also on linux)","send plain-text chat messages (macos, windows, wsl; browser also on linux; opt-in)","TUI (macos, windows, wsl; browser also on linux)"],
             "unsupported":["teams and channels","identity","channel messages, replies, mentions, attachments and edits","subscriptions","unconfirmed Teams launch or restart"],

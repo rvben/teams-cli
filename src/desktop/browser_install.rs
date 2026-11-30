@@ -76,12 +76,49 @@ fn runtime_paths(dir: &Path, platform: &str) -> (PathBuf, PathBuf) {
         // Both modes must use the same native Keychain provider.
         return (app.clone(), app);
     }
-    (
-        chrome.join("chrome"),
-        dir.join(format!(
-            "chrome-headless-shell-{platform}/chrome-headless-shell"
-        )),
-    )
+    let full = chrome.join("chrome");
+    // A legacy recovery record can still identify a running shell in an older installation.
+    let shell = dir.join(format!(
+        "chrome-headless-shell-{platform}/chrome-headless-shell"
+    ));
+    let hidden = if shell.exists() { shell } else { full.clone() };
+    (full, hidden)
+}
+
+fn full_browser(path: PathBuf) -> Result<PathBuf, AppError> {
+    if !path.is_absolute() {
+        return Err(failed(
+            "TEAMS_DESKTOP_BROWSER must be an absolute path to the full browser",
+        ));
+    }
+    let path = std::fs::canonicalize(path)?;
+    if !path.is_file()
+        || path
+            .file_name()
+            .is_none_or(|name| name == "chrome-headless-shell")
+    {
+        return Err(failed(
+            "A full Chromium browser is required for visible and hidden sign-in sessions",
+        ));
+    }
+    Ok(path)
+}
+
+/// An editor session runs the same full browser at sign-in and when hidden.
+pub(super) fn editor_override() -> Result<Option<PathBuf>, AppError> {
+    if let Some(path) = std::env::var_os("TEAMS_DESKTOP_BROWSER") {
+        let path = full_browser(path.into())?;
+        browser_version(&path)?;
+        return Ok(Some(path));
+    }
+    Ok(None)
+}
+
+pub async fn editor_browser() -> Result<PathBuf, AppError> {
+    if let Some(path) = editor_override()? {
+        return Ok(path);
+    }
+    Ok(ensure_with_progress(true).await?.0)
 }
 
 pub fn overrides() -> Result<Option<(PathBuf, PathBuf)>, AppError> {
@@ -92,22 +129,7 @@ pub fn overrides() -> Result<Option<(PathBuf, PathBuf)>, AppError> {
         (None, None) => Ok(None),
         #[cfg(target_os = "macos")]
         (Some(chrome), _) => {
-            let path = PathBuf::from(chrome);
-            if !path.is_absolute() {
-                return Err(failed(
-                    "TEAMS_DESKTOP_BROWSER must be an absolute path to the full browser",
-                ));
-            }
-            let path = std::fs::canonicalize(path)?;
-            if !path.is_file()
-                || path
-                    .file_name()
-                    .is_none_or(|name| name == "chrome-headless-shell")
-            {
-                return Err(failed(
-                    "The macOS lightweight client needs the full browser for native Keychain storage",
-                ));
-            }
+            let path = full_browser(chrome.into())?;
             Ok(Some((path.clone(), path)))
         }
         #[cfg(not(target_os = "macos"))]
@@ -180,13 +202,7 @@ fn validate_pair(pair: &(PathBuf, PathBuf), expected: Option<&str>) -> Result<St
     Ok(version)
 }
 
-fn assets(platform: &str) -> &'static [&'static str] {
-    if platform.starts_with("mac-") {
-        &["chrome"]
-    } else {
-        &["chrome", "chrome-headless-shell"]
-    }
-}
+const ASSETS: &[&str] = &["chrome"];
 
 fn selection(metadata: &Value, platform: &str) -> Result<(String, Vec<String>), AppError> {
     let stable = &metadata["channels"]["Stable"];
@@ -195,7 +211,7 @@ fn selection(metadata: &Value, platform: &str) -> Result<(String, Vec<String>), 
         .filter(|v| valid_version(v))
         .ok_or_else(|| failed("Chrome for Testing did not provide a stable browser version"))?;
     let mut urls = Vec::new();
-    for &asset in assets(platform) {
+    for &asset in ASSETS {
         let url = stable["downloads"][asset]
             .as_array()
             .and_then(|items| items.iter().find(|i| i["platform"] == platform))
@@ -349,10 +365,6 @@ fn extract(archive: &Path, dest: &Path, expected_root: &str) -> Result<(), AppEr
     Ok(())
 }
 
-pub async fn ensure() -> Result<(PathBuf, PathBuf), AppError> {
-    ensure_with_progress(false).await
-}
-
 /// Check executables or download availability without changing the installation or launching Teams.
 /// `true` means setup will need to download its browser runtime after consent.
 pub async fn preflight() -> Result<bool, AppError> {
@@ -460,7 +472,7 @@ pub async fn ensure_with_progress(quiet: bool) -> Result<(PathBuf, PathBuf), App
         .tempdir_in(&base)?;
     let contents = staging.path().join("contents");
     prepare_directory(&contents)?;
-    for (asset, url) in assets(platform).iter().zip(urls) {
+    for (asset, url) in ASSETS.iter().zip(urls) {
         if !quiet {
             eprintln!("Downloading {asset} {version}…");
         }
@@ -511,7 +523,7 @@ mod tests {
         }}}})
     }
     #[test]
-    fn download_selection_requires_a_complete_matching_pair_from_google() {
+    fn download_selection_requires_the_platform_browser_from_google() {
         let mut value = metadata("156.0.8078.4");
         assert!(selection(&value, "linux64").is_ok());
         assert!(selection(&value, "mac-arm64").is_err());
@@ -538,8 +550,10 @@ mod tests {
             )
         );
         let (visible, hidden) = runtime_paths(Path::new("runtime"), "linux64");
-        assert_ne!(visible, hidden);
-        assert!(hidden.ends_with("chrome-headless-shell"));
+        assert_eq!(visible, hidden);
+        assert!(hidden.ends_with("chrome-linux64/chrome"));
+        let linux = metadata(version);
+        assert_eq!(selection(&linux, "linux64").unwrap().1.len(), 1);
     }
     fn archive(dir: &Path, name: &str, body: &[u8], link: bool) -> PathBuf {
         let path = dir.join("input.zip");

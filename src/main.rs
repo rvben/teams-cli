@@ -129,6 +129,17 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
         Command::Chats {
             command: ChatsCommand::List(page),
         } => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(selected) = standalone_dedicated_profile(profile_arg, yes)? {
+                let mut result = desktop::personal::read_page(
+                    selected,
+                    None,
+                    page.limit,
+                    page.cursor.as_deref(),
+                )
+                .await?;
+                return render_conversation(&mut result, &page, out, render::chats);
+            }
             let client = client(profile_arg).await?;
             let mut result = client.chats(page.limit, page.cursor.as_deref()).await?;
             render_conversation(&mut result, &page, out, render::chats)
@@ -228,6 +239,19 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
                     page,
                 },
         } => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let (Some(chat), None, None) = (&chat, &team, &channel)
+                && let Some(selected) = standalone_dedicated_profile(profile_arg, yes)?
+            {
+                let mut result = desktop::personal::read_page(
+                    selected,
+                    Some(chat),
+                    page.limit,
+                    page.cursor.as_deref(),
+                )
+                .await?;
+                return render_conversation(&mut result, &page, out, render::messages);
+            }
             let client = client(profile_arg).await?;
             let mut result = client
                 .messages(
@@ -249,7 +273,7 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
                     body,
                 },
         } => {
-            let (_, profile) = config::load(profile_arg)?;
+            let (_selected_name, profile) = config::load(profile_arg)?;
             profile.require_writable()?;
             // Desktop sends are refused before reading a body from stdin when they cannot go ahead.
             let desktop_chat = match (profile.backend, chat.as_deref()) {
@@ -275,6 +299,16 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
                 && !yes
             {
                 confirm_desktop_send(chat, &body)?;
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let (Some(chat), None, None) = (&chat, &team, &channel)
+                && desktop::personal::dedicated_profile(&profile)
+            {
+                let receipt =
+                    desktop::personal::send((_selected_name, profile), chat, &body).await?;
+                return out.value(&receipt, || {
+                    "Teams confirmed the message in the selected conversation.".into()
+                });
             }
             let client = client(profile_arg).await?;
             let value = client
@@ -478,7 +512,10 @@ async fn init(
             desktop_account: args
                 .desktop_account
                 .unwrap_or_else(|| args.desktop_client.unwrap_or_default().default_account()),
-            desktop_client: args.desktop_client.unwrap_or_default(),
+            desktop_client: match args.desktop_client.unwrap_or_default() {
+                config::DesktopClientKind::BrowserCore => config::DesktopClientKind::OnDemand,
+                kind => kind,
+            },
             browser_auto_start: args.auto_start,
         };
         profile
@@ -496,7 +533,7 @@ async fn init(
             }
             value
         };
-        if args.no_login {
+        if args.no_login || profile.desktop_client.scoped() {
             let path = config::save(profile_name, profile.clone())?;
             let value = output(
                 &path,
@@ -505,6 +542,9 @@ async fn init(
                 "send_capability_verified":null,"teams_restarted":null,"browser_started":null,"chat_list_empty":null,"connection":null}),
             );
             return out.value(&value, || {
+                if profile.desktop_client.scoped() {
+                    return format!("Saved dedicated browser profile '{profile_name}'. In Teams Companion, choose this profile and sign in to browser chats.");
+                }
                 format!("Saved desktop profile '{profile_name}' without contacting Teams.\nConfig: {}\nNext: `teams --profile {profile_name} desktop {}` to connect", path.display(), if profile.desktop_client.is_browser() { "login" } else { "connect" })
             });
         }
@@ -1012,6 +1052,21 @@ fn profile_command(command: ProfileCommand, yes: bool, out: Output) -> Result<()
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn standalone_dedicated_profile(
+    requested: Option<&str>,
+    yes: bool,
+) -> Result<Option<(String, Profile)>, AppError> {
+    let selected = config::load(requested)?;
+    if !desktop::personal::dedicated_profile(&selected.1) {
+        return Ok(None);
+    }
+    if !yes {
+        return Err(AppError::ConfirmationRequired("Opening Teams can reopen your last chat and mark it read. Pass --yes to start the dedicated browser for this command.".into()));
+    }
+    Ok(Some(selected))
+}
+
 async fn client(profile_arg: Option<&str>) -> Result<TeamsBackend, AppError> {
     TeamsBackend::connect(profile_arg).await
 }
@@ -1112,7 +1167,7 @@ async fn tui_command(
     let mut inbox_state = tui::InboxState::default();
     loop {
         // `None` means the person already asked to sign in from inside the TUI.
-        let connection_error = match client(profile_arg).await {
+        let connection_error = match TeamsBackend::inbox(&profile_name).await {
             Ok(backend) => {
                 let can_send = config::load(Some(&profile_name))
                     .is_ok_and(|(_, profile)| profile.require_writable().is_ok());
@@ -1148,7 +1203,9 @@ async fn tui_command(
             };
             let result = if configured {
                 let (_, profile) = config::load(profile_arg)?;
-                if profile.backend == BackendKind::Desktop {
+                if profile.backend == BackendKind::Desktop && profile.desktop_client.scoped() {
+                    scoped_login(&profile_name, &profile, false)
+                } else if profile.backend == BackendKind::Desktop {
                     let client = DesktopClient::from_profile(&profile)?;
                     if profile.desktop_client.is_browser() {
                         client.login_with_progress(false).await.map(|_| ())
@@ -1801,6 +1858,79 @@ fn confirm_clear_flags(yes: bool) -> Result<(), AppError> {
     }
 }
 
+fn scoped_login(name: &str, profile: &Profile, yes: bool) -> Result<(), AppError> {
+    use std::{
+        io::{BufRead, Write},
+        process::{Command, Stdio},
+    };
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(AppError::InvalidInput(
+            "Browser sign-in needs an interactive terminal or Teams Companion.".into(),
+        ));
+    }
+    if !yes {
+        eprint!(
+            "Open a dedicated Teams window? Teams may reopen your last conversation and mark it read. [y/N] "
+        );
+        io::stderr().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err(AppError::ConfirmationRequired("Sign-in cancelled.".into()));
+        }
+    }
+    let session = if profile.desktop_account == config::DesktopAccount::WorkSchool {
+        "work-session"
+    } else {
+        "personal-session"
+    };
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args([
+        "--profile",
+        name,
+        "--json",
+        "--yes",
+        "desktop",
+        session,
+        "--visible",
+    ]);
+    command
+        .arg("--expected-port")
+        .arg(profile.desktop_port.to_string());
+    if profile.desktop_client == config::DesktopClientKind::OnDemand {
+        command.arg("--on-demand");
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = String::new();
+    let result = (|| {
+        io::BufReader::new(child.stdout.take().expect("piped sign-in output"))
+            .read_line(&mut ready)?;
+        if serde_json::from_str::<Value>(&ready)
+            .ok()
+            .is_none_or(|v| v["protocol"] != 1)
+        {
+            return Err(AppError::Desktop(
+                "The sign-in window could not open.".into(),
+            ));
+        }
+        eprintln!("Finish signing in in Teams, then press Enter here to close the window.");
+        io::stdin().read_line(&mut String::new())?;
+        Ok(())
+    })();
+    drop(child.stdin.take());
+    let status = child.wait()?;
+    result?;
+    if !status.success() {
+        return Err(AppError::Desktop(
+            "The sign-in session ended unexpectedly.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn desktop_connection(
     profile: Option<&str>,
     command: DesktopCommand,
@@ -1808,6 +1938,48 @@ async fn desktop_connection(
     out: Output,
 ) -> Result<(), AppError> {
     use desktop::connection::{self, Action};
+    if let DesktopCommand::PersonalSession {
+        visible,
+        on_demand,
+        expected_port,
+        sign_in_worker,
+    }
+    | DesktopCommand::WorkSession {
+        visible,
+        on_demand,
+        expected_port,
+        sign_in_worker,
+    } = &command
+    {
+        if !yes || !out.json() {
+            return Err(AppError::InvalidInput("Browser chats require explicit Connect confirmation, --yes and JSON output. Teams may reopen the last conversation and mark it read.".into()));
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let selected = config::load(profile)?;
+            if expected_port.is_some_and(|port| port != selected.1.desktop_port) {
+                return Err(AppError::InvalidInput(
+                    "The selected browser profile changed.".into(),
+                ));
+            }
+            if *visible && !sign_in_worker {
+                return desktop::personal::guard_sign_in();
+            }
+            let account = if matches!(command, DesktopCommand::WorkSession { .. }) {
+                config::DesktopAccount::WorkSchool
+            } else {
+                config::DesktopAccount::Personal
+            };
+            return desktop::personal::serve(selected, *visible, account, *on_demand).await;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (visible, sign_in_worker, on_demand, expected_port);
+            return Err(AppError::Unsupported(
+                "Dedicated chat sessions require macOS or Linux, including WSL2.".into(),
+            ));
+        }
+    }
     if let DesktopCommand::Supervise { keep_alive } = &command {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         return desktop::browser::lifetime::supervise(*keep_alive).await;
@@ -1827,7 +1999,11 @@ async fn desktop_connection(
         DesktopCommand::Disconnect(args) => (Action::Disconnect, args),
         DesktopCommand::Recover(args) => (Action::Recover, args),
         DesktopCommand::ClearFlags(args) => (Action::Status, args),
-        DesktopCommand::Supervise { .. } => unreachable!("handled above"),
+        DesktopCommand::Supervise { .. }
+        | DesktopCommand::PersonalSession { .. }
+        | DesktopCommand::WorkSession { .. } => {
+            unreachable!("handled above")
+        }
     };
     let selected = config::connection_profile(profile)?;
     let kind = args.desktop_client.unwrap_or_else(|| {
@@ -1851,6 +2027,22 @@ async fn desktop_connection(
                 || *account != config::DesktopAccount::Auto
         })
         .unwrap_or_else(|| kind.default_account());
+    if kind.scoped() {
+        if login {
+            let (name, selected) = config::load(profile)?;
+            if selected.desktop_client != kind {
+                return Err(AppError::InvalidInput(
+                    "Choose the saved browser profile before signing in.".into(),
+                ));
+            }
+            scoped_login(&name, &selected, yes)?;
+            return out.value(
+                &serde_json::json!({"signed_in":null,"window_closed":true}),
+                || "Sign-in window closed. Load your chats to check access.".into(),
+            );
+        }
+        return Err(AppError::Unsupported("Use desktop login to sign in, then load chats with --yes chats list or open the terminal inbox.".into()));
+    }
     if login && !kind.is_browser() {
         return Err(AppError::InvalidInput(
             "desktop login requires --desktop-client browser".into(),
