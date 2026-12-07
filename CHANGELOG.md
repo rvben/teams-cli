@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8](https://github.com/rvben/teams-cli/compare/v0.2.7-rc.1...v0.2.8) - 2026-12-07
+
+### Added
+
+- **messages**: list meeting recordings and transcript links in a chat ([f407c6f](https://github.com/rvben/teams-cli/commit/f407c6fbeea64356fe58b7e3701d638cd7af0363))
+
 ## [0.2.7-rc.1](https://github.com/rvben/teams-cli/compare/v0.2.6...v0.2.7-rc.1) - 2026-11-30
 
 ### Added
