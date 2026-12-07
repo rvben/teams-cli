@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **messages**: list meeting recordings and transcript links in a chat ([f407c6f](https://github.com/rvben/teams-cli/commit/f407c6fbeea64356fe58b7e3701d638cd7af0363))
 
+### Fixed
+
+- **deps**: update serde_json to 1.0.157 ([991daef](https://github.com/rvben/teams-cli/commit/991daefcf1b5e34535397415af350ffbc86ca7fd))
+
 ## [0.2.7-rc.1](https://github.com/rvben/teams-cli/compare/v0.2.6...v0.2.7-rc.1) - 2026-11-30
 
 ### Added
