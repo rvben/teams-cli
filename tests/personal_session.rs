@@ -379,3 +379,51 @@ fn cold_navigation_waits_for_the_requested_document_before_reading() {
         "read waited for the requested navigation"
     );
 }
+
+#[test]
+fn recordings_are_refused_on_a_dedicated_profile_before_the_browser_starts() {
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("browser");
+    let command = || {
+        let mut cmd = Command::cargo_bin("teams").unwrap();
+        cmd.env("XDG_CONFIG_HOME", tmp.path().join("config"))
+            .env("TEAMS_DESKTOP_BROWSER_DATA_DIR", &data)
+            .env("TEAMS_DESKTOP_BROWSER", tmp.path().join("missing-browser"))
+            .args(["--json", "--profile", "work-fixture"]);
+        cmd
+    };
+    command()
+        .args([
+            "init",
+            "--backend",
+            "desktop",
+            "--desktop-client",
+            "dedicated",
+            "--desktop-account",
+            "work-school",
+            "--no-login",
+        ])
+        .assert()
+        .success();
+    let output = command()
+        .args([
+            "--yes",
+            "messages",
+            "recordings",
+            "--chat",
+            "19:meeting_fixture@thread.v2",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "unsupported");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rendered rows")
+    );
+    assert!(!data.exists(), "the refusal must not prepare a browser");
+}

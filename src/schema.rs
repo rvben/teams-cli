@@ -143,7 +143,9 @@ fn command_errors(name: &str) -> &'static [&'static str] {
         "auth status" => &["auth", "rate_limit", "api_error", "desktop_error"],
         "profile remove" => &["confirmation_required"],
         "whoami" | "list" | "channels list" => GRAPH_READ,
-        "chats list" | "messages list" | "people search" => CONVERSATION_READ,
+        "chats list" | "messages list" | "messages recordings" | "people search" => {
+            CONVERSATION_READ
+        }
         "messages send" | "chats create" => &[
             "auth",
             "read_only",
@@ -203,6 +205,17 @@ fn example(name: &str) -> Value {
         ),
         "messages list" => (
             &["messages", "list", "--chat", "CHAT_ID", "--limit", "20"],
+            None,
+        ),
+        "messages recordings" => (
+            &[
+                "messages",
+                "recordings",
+                "--chat",
+                "CHAT_ID",
+                "--limit",
+                "50",
+            ],
             None,
         ),
         "messages send" => (
@@ -584,6 +597,39 @@ pub fn generate(command_filter: Option<&str>) -> Value {
             value
         },
         {
+            let mut value = paged(
+                "messages recordings",
+                "List meeting recordings and transcript links found in one chat's newest messages",
+                vec![
+                    field("message_id", "string"),
+                    nullable_field("created", "string"),
+                    nullable_field("title", "string"),
+                    described(
+                        nullable_field("duration_seconds", "integer"),
+                        "Length of the recording in whole seconds",
+                    ),
+                    described(
+                        nullable_field("recording_url", "string"),
+                        "OneDrive sharing link of the recording",
+                    ),
+                    described(
+                        nullable_field("transcript_url", "string"),
+                        "Transcript content URL; fetch it with a SharePoint client. Always null on a Graph profile",
+                    ),
+                    described(
+                        nullable_field("transcript_id", "string"),
+                        "Always null on a Graph profile",
+                    ),
+                ],
+            );
+            let args = value["args"].as_array_mut().unwrap();
+            args.insert(
+                0,
+                json!({"name": "--chat", "type": "string", "required": true, "description": "Chat ID from chats list"}),
+            );
+            value
+        },
+        {
             let mut value = single(
                 "messages send",
                 "Send one plain-text message as the signed-in user",
@@ -837,6 +883,19 @@ pub fn generate(command_filter: Option<&str>) -> Value {
             "tui" => {
                 command["extensions"]["desktop"] = json!(
                     "macOS/Windows/WSL (browser client also on Linux); chats and chat messages from the Teams client's local cache; sending needs a profile created with --allow-send"
+                )
+            }
+            "messages recordings" if crate::desktop::MANAGED_PREVIEW => {
+                command["extensions"]["desktop"] = json!(
+                    "Unsupported: the browser reads rendered rows, which carry no recording links"
+                );
+            }
+            "messages recordings" => {
+                command["extensions"]["graph"] = json!(
+                    "Reads each recording's link from the message's eventDetail; Graph does not expose the transcript, so transcript_url and transcript_id are null"
+                );
+                command["extensions"]["desktop"] = json!(
+                    "macOS/Windows/WSL (browser client also on Linux); read from the Teams client's local cache, which holds the recording and transcript links; pages carry source \"desktop_cache\"; a dedicated browser profile reads rendered rows without these links and returns unsupported"
                 )
             }
             "chats list" | "messages list" => {

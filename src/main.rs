@@ -15,7 +15,7 @@ use teams_cli::desktop::{self, DesktopClient};
 use teams_cli::error::AppError;
 use teams_cli::graph::{self, Page};
 use teams_cli::output::{Output, OutputFormat, print_error, structured_from_args};
-use teams_cli::{render, schema, setup, tui};
+use teams_cli::{recording, render, schema, setup, tui};
 
 #[tokio::main]
 async fn main() {
@@ -271,6 +271,20 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
                 )
                 .await?;
             render_conversation(&mut result, &page, out, render::messages)
+        }
+        Command::Messages {
+            command: MessagesCommand::Recordings { chat, page },
+        } => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if desktop::personal::dedicated_profile(&config::load(profile_arg)?.1) {
+                return Err(recording::rendered_rows_unsupported());
+            }
+            let mut result = client(profile_arg)
+                .await?
+                .messages(Some(&chat), None, None, page.limit, page.cursor.as_deref())
+                .await?;
+            result.items = recording::project(&result.items);
+            render_conversation(&mut result, &page, out, render::recordings)
         }
         Command::Messages {
             command:

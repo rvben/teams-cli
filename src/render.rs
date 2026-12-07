@@ -190,6 +190,32 @@ pub fn chats(page: &Page, view: &View, continuation: &str) -> String {
     out
 }
 
+pub fn recordings(page: &Page, _view: &View, continuation: &str) -> String {
+    let mut lines = Vec::new();
+    for item in &page.items {
+        let text = |key: &str| item[key].as_str().unwrap_or("-");
+        let duration = item["duration_seconds"].as_u64().map_or("-".into(), |s| {
+            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        });
+        lines.push(format!(
+            "{}  {}  {duration}",
+            text("created"),
+            text("title")
+        ));
+        lines.push(format!("  recording:  {}", text("recording_url")));
+        lines.push(format!("  transcript: {}", text("transcript_url")));
+    }
+    if lines.is_empty() {
+        lines.push("No recordings in this page of messages.".into());
+    }
+    if page.truncated {
+        lines.push(format!(
+            "Older messages available. Continue with --cursor '{continuation}'"
+        ));
+    }
+    lines.join("\n")
+}
+
 pub fn messages(page: &Page, view: &View, continuation: &str) -> String {
     if page.items.is_empty() {
         return "No messages.".into();

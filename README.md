@@ -254,6 +254,7 @@ teams chats list --limit 25
 teams people search "Alex" --limit 20
 teams chats create --recipient PERSON_ID --yes  # no message is sent
 teams messages list --chat CHAT_ID
+teams messages recordings --chat CHAT_ID  # recording and transcript links posted in a meeting chat
 teams auth login --channel-history  # once, with administrator approval
 teams messages list --team TEAM_ID --channel CHANNEL_ID
 teams messages send --chat CHAT_ID --body "On it."
@@ -278,6 +279,16 @@ Pass the exact returned ID to `chats create`, then pass the resulting chat ID to
 available and sends no message. It requires a writable profile and confirmation
 (`--yes` for automation). Recipient IDs belong to their selected account/backend.
 If creation is unconfirmed, inspect your chats before trying again.
+
+`messages recordings` reads one page of a meeting chat's messages and lists each
+recording found there with its sharing link, and on a desktop profile that reads
+the Teams cache also its transcript content URL. A Graph profile returns the
+recording link only, because Graph does not expose the transcript. A dedicated
+browser profile reads rendered rows, which carry neither link, so the command
+returns `unsupported` there. Nothing is downloaded: pass `transcript_url` or
+`recording_url` to a SharePoint client such as
+`sharepoint files download "$URL" --path -`. Use `--cursor` to look further
+back.
 
 Graph recipient search needs delegated `User.ReadBasic.All` consent. Existing
 sign-ins can keep reading chats; run `teams auth login` again to enable directory

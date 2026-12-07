@@ -267,6 +267,13 @@ pub enum MessagesCommand {
         #[command(flatten)]
         page: PageArgs,
     },
+    /// List meeting recordings and their transcript links posted in a chat
+    Recordings {
+        #[arg(long)]
+        chat: String,
+        #[command(flatten)]
+        page: PageArgs,
+    },
     /// Send a message as the signed-in user
     Send {
         #[arg(long, conflicts_with = "team", required_unless_present = "team")]
