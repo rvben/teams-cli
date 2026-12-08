@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10](https://github.com/rvben/teams-cli/compare/v0.2.9...v0.2.10) - 2026-12-08
+
+### Fixed
+
+- **messages**: keep the recordings already read when a later page fails ([312b3d6](https://github.com/rvben/teams-cli/commit/312b3d674acd7e3e1b386dda981fa6ef69c1ace4))
+- keep every record of a continued Graph page ([afeb8da](https://github.com/rvben/teams-cli/commit/afeb8daef56251a7245cb3f9d1bd26639414133f))
+
 ## [0.2.9](https://github.com/rvben/teams-cli/compare/v0.2.8...v0.2.9) - 2026-12-08
 
 ### Added
