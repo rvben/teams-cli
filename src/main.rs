@@ -1374,6 +1374,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_read_only_profile_learns_whether_sending_would_work_without_failing() {
+        let unsupported = || {
+            Err(AppError::Unsupported(
+                "send interface not recognised".into(),
+            ))
+        };
+        let (status, detail) = send_check_report(true, Ok(()));
+        assert_eq!(status, "skip");
+        assert!(detail.contains("send interface is recognised"), "{detail}");
+        let (status, detail) = send_check_report(true, unsupported());
+        assert_eq!(status, "skip");
+        assert!(
+            detail.contains("enabling it would fail") && detail.contains("not recognised"),
+            "{detail}"
+        );
+        assert_eq!(send_check_report(false, Ok(())).0, "pass");
+        assert_eq!(send_check_report(false, unsupported()).0, "fail");
+    }
+
+    #[test]
     fn debugging_setup_is_offered_only_when_nothing_listens() {
         assert!(debugging_setup(None, 9333).is_none());
         for status in [
@@ -1643,17 +1663,12 @@ async fn desktop_doctor(
         }),
     });
     let endpoint_ok = connection.as_ref().is_some_and(|c| c.endpoint_available());
-    let (status, detail) = if profile.read_only {
-        ("skip", "sending disabled by profile".to_string())
-    } else if offline {
+    let (status, detail) = if offline {
         ("skip", "send check skipped (offline)".to_string())
     } else if !endpoint_ok {
         ("skip", "skipped until the endpoint verifies".to_string())
     } else {
-        match desktop.send_check().await {
-            Ok(()) => ("pass", "the Teams window can send messages".to_string()),
-            Err(error) => ("fail", error.to_string()),
-        }
+        send_check_report(profile.read_only, desktop.send_check().await)
     };
     checks.push(Check {
         name: "desktop_send",
@@ -1680,6 +1695,23 @@ async fn desktop_doctor(
         "endpoint_available":connection.as_ref().map(|c| c.endpoint_available()),"session_verified":false,"signed_in":null,
         "desktop_port":profile.desktop_port,"desktop_account":profile.desktop_account,"desktop_client":profile.desktop_client,"connection":connection,"debugging_setup":setup,"checks":checks});
     doctor_report(&value, &checks, setup.map(|s| s.text()), out)
+}
+
+/// A read-only profile reports whether sending would work without failing on it, so
+/// the answer is known before the profile is changed to allow sending.
+fn send_check_report(read_only: bool, result: Result<(), AppError>) -> (&'static str, String) {
+    match (read_only, result) {
+        (false, Ok(())) => ("pass", "the Teams window can send messages".into()),
+        (false, Err(error)) => ("fail", error.to_string()),
+        (true, Ok(())) => (
+            "skip",
+            "sending disabled by profile; the send interface is recognised".into(),
+        ),
+        (true, Err(error)) => (
+            "skip",
+            format!("sending disabled by profile; enabling it would fail: {error}"),
+        ),
+    }
 }
 
 fn is_healthy(checks: &[Check]) -> bool {

@@ -382,7 +382,9 @@ next starts. The result has the Graph send shape plus `"source": "desktop"`,
 `clientMessageId`, Teams' own `status` and a normalized `delivery_state`:
 `submitted`, `queued`, `delivered`, `failed` or `unknown`. A successful submission is
 not proof of delivery. `doctor` checks that the send path is still recognised
-without sending anything.
+without sending anything. On a read-only profile the `desktop_send` check never fails;
+its detail says whether the send interface is recognised, so you know before re-running
+`init` with `--allow-send`.
 
 An uncertain desktop send also returns `chatId` and `clientMessageId` in its JSON
 error. Check the exact ID with:
