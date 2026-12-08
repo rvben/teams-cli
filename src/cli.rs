@@ -268,6 +268,10 @@ pub enum MessagesCommand {
         page: PageArgs,
     },
     /// List meeting recordings and their transcript links posted in a chat
+    ///
+    /// Nothing is downloaded. Fetch a transcript with
+    /// `sharepoint files download <transcript_url> --path -`; add
+    /// `--format json` for speaker names, which the default WebVTT lacks.
     Recordings {
         #[arg(long)]
         chat: String,

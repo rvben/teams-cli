@@ -287,8 +287,9 @@ recording link only, because Graph does not expose the transcript. A dedicated
 browser profile reads rendered rows, which carry neither link, so the command
 returns `unsupported` there. Nothing is downloaded: pass `transcript_url` or
 `recording_url` to a SharePoint client such as
-`sharepoint files download "$URL" --path -`. Use `--cursor` to look further
-back.
+`sharepoint files download "$URL" --path -`. For a transcript, add
+`--format json` to get speaker names; the default WebVTT has none. Use
+`--cursor` to look further back.
 
 Graph recipient search needs delegated `User.ReadBasic.All` consent. Existing
 sign-ins can keep reading chats; run `teams auth login` again to enable directory

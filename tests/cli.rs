@@ -573,3 +573,32 @@ fn schema_declares_default_app_and_privileged_scope() {
         serde_json::json!(["ChannelMessage.Read.All"])
     );
 }
+
+#[test]
+fn recordings_say_how_to_download_a_transcript_with_speaker_names() {
+    let hint = predicate::str::contains("sharepoint files download")
+        .and(predicate::str::contains("--format json"));
+    let help = Command::cargo_bin("teams")
+        .unwrap()
+        .args(["messages", "recordings", "--help"])
+        .assert()
+        .success();
+    // Help wraps to the terminal; compare with single spaces.
+    let help = String::from_utf8(help.get_output().stdout.clone()).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(hint.eval(&help), "{help}");
+
+    let schema = Command::cargo_bin("teams")
+        .unwrap()
+        .args(["schema", "--command", "messages recordings"])
+        .assert()
+        .success();
+    let schema: Value = serde_json::from_slice(&schema.get_output().stdout).unwrap();
+    let field = schema["commands"][0]["output_fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "transcript_url")
+        .expect("transcript_url output field");
+    assert!(hint.eval(field["description"].as_str().unwrap()), "{field}");
+}

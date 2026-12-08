@@ -614,7 +614,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
                     ),
                     described(
                         nullable_field("transcript_url", "string"),
-                        "Transcript content URL; fetch it with a SharePoint client. Always null on a Graph profile",
+                        "Transcript content URL. Download it with `sharepoint files download <url> --path -`; add `--format json` for speaker names, which the default WebVTT lacks. Always null on a Graph profile",
                     ),
                     described(
                         nullable_field("transcript_id", "string"),
