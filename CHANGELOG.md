@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9](https://github.com/rvben/teams-cli/compare/v0.2.8...v0.2.9) - 2026-12-08
+
+### Added
+
+- **messages**: read several pages of recordings and count skipped ones ([3a046b7](https://github.com/rvben/teams-cli/commit/3a046b7b9ad88b0ee64dd15a8efaa77eeb009951))
+
+### Fixed
+
+- **messages**: say how to download a transcript from recordings ([7e4fd5c](https://github.com/rvben/teams-cli/commit/7e4fd5cb46e3a544b890fa011c24122c62663550))
+
 ## [0.2.8](https://github.com/rvben/teams-cli/compare/v0.2.7-rc.1...v0.2.8) - 2026-12-07
 
 ### Added
