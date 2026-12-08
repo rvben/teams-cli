@@ -218,7 +218,6 @@ impl GraphClient {
         self.get_page(
             cursor,
             &format!("{GRAPH}/me/chats?$expand=members&$top={limit}"),
-            limit,
         )
         .await
     }
@@ -242,7 +241,7 @@ impl GraphClient {
                 ));
             }
         };
-        self.get_page(cursor, &base, limit).await
+        self.get_page(cursor, &base).await
     }
 
     pub async fn send(
@@ -300,12 +299,10 @@ impl GraphClient {
         self.response_value(response).await
     }
 
-    async fn get_page(
-        &self,
-        cursor: Option<&str>,
-        first: &str,
-        limit: u16,
-    ) -> Result<Page, AppError> {
+    /// One page of a collection: `first`, which carries the page size as
+    /// `$top`, or the continuation `cursor`, which carries the size of the
+    /// call that started it.
+    async fn get_page(&self, cursor: Option<&str>, first: &str) -> Result<Page, AppError> {
         let url = cursor.unwrap_or(first);
         if !is_graph_url(url) {
             return Err(AppError::InvalidInput(
@@ -320,21 +317,11 @@ impl GraphClient {
             .await
             .map_err(|e| AppError::Unexpected(format!("Microsoft Graph is unreachable: {e}")))?;
         let response = self.checked(response).await?;
-        let mut page: GraphPage = response
+        let page: GraphPage = response
             .json()
             .await
             .map_err(|e| AppError::Api(format!("invalid Graph response: {e}")))?;
-        let over_limit = page.value.len() > limit as usize;
-        page.value.truncate(limit as usize);
-        let truncated = over_limit || page.next_link.is_some();
-        Ok(Page {
-            items: page.value,
-            next_cursor: page.next_link,
-            next_offset: None,
-            truncated,
-            source: None,
-            viewer: None,
-        })
+        Ok(cursor_page(page))
     }
 
     async fn get_offset_page(
@@ -434,6 +421,19 @@ fn unconfirmed_chat() -> AppError {
     AppError::Unconfirmed("Microsoft Graph did not confirm the conversation; it may have been created. Check your chats before trying again. No message was sent".into())
 }
 
+/// Every record of a Graph page is kept: its continuation link starts after
+/// the last one, so a record dropped here could not be read again.
+fn cursor_page(page: GraphPage) -> Page {
+    Page {
+        truncated: page.next_link.is_some(),
+        items: page.value,
+        next_cursor: page.next_link,
+        next_offset: None,
+        source: None,
+        viewer: None,
+    }
+}
+
 pub fn validate_people_query(query: &str, limit: usize) -> Result<(), AppError> {
     if !(2..=256).contains(&query.trim().chars().count()) || query.chars().any(char::is_control) {
         return Err(AppError::InvalidInput(
@@ -521,9 +521,10 @@ fn is_graph_url(raw: &str) -> bool {
     })
 }
 
-pub fn select_fields(page: &mut Page, fields: Option<&str>) -> Result<(), AppError> {
+/// The names in a `--fields` value, or `None` when every field is kept.
+pub fn field_names(fields: Option<&str>) -> Result<Option<Vec<&str>>, AppError> {
     let Some(fields) = fields else {
-        return Ok(());
+        return Ok(None);
     };
     let names: Vec<&str> = fields
         .split(',')
@@ -535,6 +536,13 @@ pub fn select_fields(page: &mut Page, fields: Option<&str>) -> Result<(), AppErr
             "--fields must name at least one field".into(),
         ));
     }
+    Ok(Some(names))
+}
+
+pub fn select_fields(page: &mut Page, fields: Option<&str>) -> Result<(), AppError> {
+    let Some(names) = field_names(fields)? else {
+        return Ok(());
+    };
     for item in &mut page.items {
         let source = item
             .as_object()
@@ -556,6 +564,29 @@ pub fn select_fields(page: &mut Page, fields: Option<&str>) -> Result<(), AppErr
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_continued_page_keeps_every_record_the_service_returned() {
+        use super::{GraphPage, cursor_page};
+
+        let page = cursor_page(GraphPage {
+            value: vec![json!({"id": "1"}), json!({"id": "2"}), json!({"id": "3"})],
+            next_link: Some("https://graph.microsoft.com/v1.0/next".into()),
+        });
+        assert_eq!(page.items.len(), 3);
+        assert!(page.truncated);
+        assert_eq!(
+            page.next_cursor.as_deref(),
+            Some("https://graph.microsoft.com/v1.0/next")
+        );
+
+        let last = cursor_page(GraphPage {
+            value: vec![json!({"id": "4"})],
+            next_link: None,
+        });
+        assert_eq!(last.items.len(), 1);
+        assert!(!last.truncated && last.next_cursor.is_none());
+    }
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, method, path, query_param},

@@ -80,7 +80,7 @@ fn paged(name: &str, description: &str, fields: Vec<Value>) -> Value {
         "pagination": {"style": "cursor", "cursor_field": "next_cursor", "cursor_arg": "--cursor", "limit_arg": "--limit"},
         "fields_arg": "--fields",
         "args": [
-            {"name": "--limit", "type": "integer", "default": 50, "x-minimum": 1, "x-maximum": 50, "description": "Maximum records in this page"},
+            {"name": "--limit", "type": "integer", "default": 50, "x-minimum": 1, "x-maximum": 50, "description": "Maximum records in this page; a Graph page continued with --cursor keeps the size of the call that started it"},
             arg("--cursor", "string", "Opaque next_cursor value from the previous page; omit for the newest page"),
             arg("--fields", "string", "Comma-separated top-level output fields to keep; unknown names are omitted")
         ],
