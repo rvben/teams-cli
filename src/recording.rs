@@ -41,11 +41,27 @@ pub struct Scan {
     pub page: Page,
     pub pages_read: u16,
     pub skipped: Skipped,
+    /// Why reading ended before the pages asked for were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<Interrupted>,
+}
+
+/// The failure of a page after the first, in the terms of the error envelope.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Interrupted {
+    pub kind: &'static str,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u64>,
 }
 
 /// Read pages of messages, newest first, starting at `cursor`. Reading stops
 /// after `pages` pages, at the oldest message, or once `stop_after`
-/// recordings are found.
+/// recordings are found. When a page after the first fails in a way a later
+/// call can get past (throttling, a service or transport error), the pages
+/// read so far are returned with the failure and the cursor of the failed
+/// page. Any other failure fails the scan.
 pub async fn scan<F, Fut>(
     mut fetch: F,
     cursor: Option<String>,
@@ -60,13 +76,38 @@ where
     let mut items = Vec::new();
     let mut skipped = Skipped::default();
     let mut pages_read = 1;
+    let mut interrupted = None;
     loop {
         project(&page.items, &mut items, &mut skipped);
         let enough = stop_after.is_some_and(|wanted| items.len() >= wanted);
         if pages_read >= pages || enough || page.next_cursor.is_none() {
             break;
         }
-        page = fetch(page.next_cursor.take()).await?;
+        match fetch(page.next_cursor.clone()).await {
+            Ok(next) => page = next,
+            Err(error) => {
+                if !matches!(
+                    error,
+                    AppError::RateLimit(_)
+                        | AppError::Api(_)
+                        | AppError::Io(_)
+                        | AppError::Unexpected(_)
+                ) {
+                    return Err(error);
+                }
+                let contract = error.contract();
+                interrupted = Some(Interrupted {
+                    kind: contract.kind,
+                    message: error.to_string(),
+                    retryable: contract.retryable,
+                    retry_after_seconds: match error {
+                        AppError::RateLimit(seconds) => seconds,
+                        _ => None,
+                    },
+                });
+                break;
+            }
+        }
         pages_read += 1;
     }
     page.items = items;
@@ -74,6 +115,7 @@ where
         page,
         pages_read,
         skipped,
+        interrupted,
     })
 }
 
@@ -505,20 +547,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_page_fails_the_scan() {
+    async fn a_failed_first_page_fails_the_scan() {
         let result = scan(
-            |cursor| async move {
-                match cursor {
-                    None => Ok(page(vec![message("1", BODY)], Some("c1"))),
-                    Some(_) => Err(AppError::Api("gone".into())),
-                }
-            },
+            |_| async { Err(AppError::Api("gone".into())) },
             None,
             2,
             None,
         )
         .await;
         assert!(matches!(result, Err(AppError::Api(_))));
+    }
+
+    #[tokio::test]
+    async fn a_later_failure_that_resuming_cannot_fix_fails_the_scan() {
+        for failure in [
+            || AppError::Auth("expired".into()),
+            || AppError::Permission("denied".into()),
+            || AppError::NotFound("gone".into()),
+            || AppError::InvalidInput("bad cursor".into()),
+            || AppError::Desktop("signed out".into()),
+        ] {
+            let expected = failure().contract().kind;
+            let result = scan(
+                |cursor| async move {
+                    match cursor {
+                        None => Ok(page(vec![message("1", BODY)], Some("c1"))),
+                        Some(_) => Err(failure()),
+                    }
+                },
+                None,
+                2,
+                None,
+            )
+            .await;
+            assert_eq!(result.unwrap_err().contract().kind, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_or_transport_failure_on_a_later_page_is_resumable() {
+        for failure in [
+            || AppError::Api("bad gateway".into()),
+            || AppError::Unexpected("unreachable".into()),
+        ] {
+            let scan = scan(
+                |cursor| async move {
+                    match cursor {
+                        None => Ok(page(vec![message("1", BODY)], Some("c1"))),
+                        Some(_) => Err(failure()),
+                    }
+                },
+                None,
+                2,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(ids(&scan), ["1"]);
+            assert_eq!(scan.page.next_cursor.as_deref(), Some("c1"));
+            assert_eq!(scan.interrupted.unwrap().kind, failure().contract().kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_later_page_keeps_what_was_read_and_where_to_resume() {
+        let scan = scan(
+            |cursor| async move {
+                match cursor.as_deref() {
+                    None => Ok(page(vec![message("1", BODY)], Some("c1"))),
+                    Some("c1") => Ok(page(vec![message("2", BODY)], Some("c2"))),
+                    Some(_) => Err(AppError::RateLimit(Some(30))),
+                }
+            },
+            None,
+            MAX_PAGES,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&scan), ["1", "2"]);
+        assert_eq!(scan.pages_read, 2);
+        assert_eq!(scan.page.next_cursor.as_deref(), Some("c2"));
+        assert!(scan.page.truncated);
+        assert_eq!(
+            scan.interrupted,
+            Some(Interrupted {
+                kind: "rate_limit",
+                message: "Microsoft Graph throttled the request".into(),
+                retryable: true,
+                retry_after_seconds: Some(30),
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&scan).unwrap()["interrupted"],
+            json!({
+                "kind": "rate_limit",
+                "message": "Microsoft Graph throttled the request",
+                "retryable": true,
+                "retry_after_seconds": 30,
+            })
+        );
     }
 
     #[test]
@@ -530,6 +658,7 @@ mod tests {
                 without_link: 1,
                 unreadable: 0,
             },
+            interrupted: None,
         };
         assert_eq!(
             serde_json::to_value(&scan).unwrap(),

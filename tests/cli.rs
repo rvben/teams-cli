@@ -637,3 +637,20 @@ fn recordings_bound_how_far_back_one_call_reads() {
             .stderr(predicate::str::contains(refused[0]));
     }
 }
+
+#[test]
+fn recordings_refuse_an_empty_field_list_before_reading_anything() {
+    // No profile exists here, so reaching a backend would fail with another error.
+    let temp = tempfile::tempdir().unwrap();
+    Command::cargo_bin("teams")
+        .unwrap()
+        .env("XDG_CONFIG_HOME", temp.path())
+        .env_remove("TEAMS_PROFILE")
+        .env_remove("TEAMS_ACCESS_TOKEN")
+        .args(["messages", "recordings", "--chat", "19:x", "--fields", ","])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "--fields must name at least one field",
+        ));
+}

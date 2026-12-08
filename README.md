@@ -294,7 +294,11 @@ pages in one call, with `--stop-after COUNT` to stop at the first page that
 brings the total to that many recordings. The output counts the recording
 messages it skipped: `skipped.without_link` for a recording still being
 processed or failed, and `skipped.unreadable` for a message that holds a URL
-but no link where this version reads one, so a recording may be missing.
+but no link where this version reads one, so a recording may be missing. When
+a later page fails with throttling or a service or transport error, the
+recordings found so far are still returned, with the failure under
+`interrupted` and a `next_cursor` that resumes at the failed page. Any other
+failure, such as an expired sign-in, is an error.
 
 Graph recipient search needs delegated `User.ReadBasic.All` consent. Existing
 sign-ins can keep reading chats; run `teams auth login` again to enable directory

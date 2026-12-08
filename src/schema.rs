@@ -634,6 +634,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
             );
             value["envelope_fields"] = json!({
                 "pages_read": "Pages of messages read in this call",
+                "interrupted": "Present only when a page after the first failed with rate_limit, api_error or unexpected_error: {kind, message, retryable} of the error envelope, plus retry_after_seconds when Microsoft sends it. items holds the pages read before it, next_cursor resumes at the failed page, and the exit code is 0. A failure of the first page, or any other kind of failure, is an error instead",
                 "skipped": {
                     "without_link": "Recording messages with no link: the recording is still being processed, or it failed",
                     "unreadable": "Recording messages that hold a URL but no link where this version reads one; a recording may be missing from items"

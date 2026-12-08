@@ -229,6 +229,12 @@ pub fn recordings(scan: &Scan) -> String {
             _ => lines.push(format!("Skipped {count} recording messages {reason}.")),
         }
     }
+    if let Some(interrupted) = &scan.interrupted {
+        lines.push(format!(
+            "Stopped after {} of the pages asked for: {}",
+            scan.pages_read, interrupted.message
+        ));
+    }
     match page.next_cursor.as_deref() {
         Some(cursor) => lines.push(format!(
             "Older messages available. Continue with --cursor '{cursor}', or read more pages at once with --pages"
@@ -647,7 +653,25 @@ mod tests {
                 without_link,
                 unreadable,
             },
+            interrupted: None,
         }
+    }
+
+    #[test]
+    fn recordings_say_when_reading_was_cut_short() {
+        let mut cut = scan(Vec::new(), 2, 0, 0);
+        cut.page.next_cursor = Some("c2".into());
+        cut.page.truncated = true;
+        cut.interrupted = Some(crate::recording::Interrupted {
+            kind: "rate_limit",
+            message: "Microsoft Graph throttled the request".into(),
+            retryable: true,
+            retry_after_seconds: None,
+        });
+        assert_eq!(
+            recordings(&cut),
+            "No recordings in the 2 pages of messages read.\nStopped after 2 of the pages asked for: Microsoft Graph throttled the request\nOlder messages available. Continue with --cursor 'c2', or read more pages at once with --pages"
+        );
     }
 
     #[test]

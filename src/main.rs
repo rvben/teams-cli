@@ -281,6 +281,7 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
                     page,
                 },
         } => {
+            graph::field_names(page.fields.as_deref())?;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if desktop::personal::dedicated_profile(&config::load(profile_arg)?.1) {
                 return Err(recording::rendered_rows_unsupported());
