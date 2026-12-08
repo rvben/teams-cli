@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11](https://github.com/rvben/teams-cli/compare/v0.2.10...v0.2.11) - 2026-12-08
+
+### Added
+
+- **doctor**: report whether sending would work on a read-only profile ([3fb4289](https://github.com/rvben/teams-cli/commit/3fb4289648c8e7ad0df75e9cbc7b0f47ce769637))
+
+### Fixed
+
+- **init**: keep a signed-in browser session when re-running init ([82efad2](https://github.com/rvben/teams-cli/commit/82efad2267b6a30837f87f1be2750873b2c2f1c9))
+- **init**: accept work_school for --desktop-account ([9f30c23](https://github.com/rvben/teams-cli/commit/9f30c23473c7f42d19e835b18a6e6df70f8cdb6a))
+
 ## [0.2.10](https://github.com/rvben/teams-cli/compare/v0.2.9...v0.2.10) - 2026-12-08
 
 ### Fixed

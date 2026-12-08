@@ -3439,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "teams-cli"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "assert_cmd",
  "async-compression",
