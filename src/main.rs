@@ -598,11 +598,7 @@ async fn init(
                 desktop::browser_setup::begin(profile_name, &profile)?;
             }
             let verified = async {
-                let login = if guided {
-                    client.login_for_setup(out.quiet).await?
-                } else {
-                    client.login_with_progress(out.quiet).await?
-                };
+                let login = client.login_for_setup(out.quiet, guided).await?;
                 let chats = client.chats(1, None).await?;
                 verify_setup_sending(&client, &mut profile, guided, out).await?;
                 let connection = client.probe().await?;
@@ -625,7 +621,7 @@ async fn init(
                 &path,
                 &profile,
                 serde_json::json!({"endpoint_available":true,
-                "session_verified":true,"teams_restarted":false,"browser_started":true,
+                "session_verified":true,"teams_restarted":false,"browser_started":login["browser_started"],
                 "send_capability_verified":profile.allow_send.then_some(true),
                 "chat_list_empty":chats.items.is_empty(),"connection":connection}),
             );

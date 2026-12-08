@@ -428,15 +428,21 @@ impl DesktopClient {
     }
 
     pub async fn login_with_progress(&self, quiet: bool) -> Result<Value, AppError> {
-        self.login_with_recovery(quiet, true).await
+        self.login_with_recovery(quiet, true, false).await
     }
 
-    /// Guided setup supplies its own profile-aware recovery instructions.
-    pub async fn login_for_setup(&self, quiet: bool) -> Result<Value, AppError> {
-        self.login_with_recovery(quiet, false).await
+    /// Sign-in for `init`, which keeps a session that already reads chats. Guided setup
+    /// supplies its own profile-aware recovery instructions.
+    pub async fn login_for_setup(&self, quiet: bool, guided: bool) -> Result<Value, AppError> {
+        self.login_with_recovery(quiet, !guided, true).await
     }
 
-    async fn login_with_recovery(&self, quiet: bool, recovery: bool) -> Result<Value, AppError> {
+    async fn login_with_recovery(
+        &self,
+        quiet: bool,
+        recovery: bool,
+        reuse: bool,
+    ) -> Result<Value, AppError> {
         if !self.kind.is_browser() {
             return Err(AppError::InvalidInput(
                 "desktop login requires --desktop-client browser".into(),
@@ -449,10 +455,11 @@ impl DesktopClient {
             self.kind == DesktopClientKind::BrowserCore,
             quiet,
             recovery,
+            reuse,
         )
         .await;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let _ = (quiet, recovery);
+        let _ = (quiet, recovery, reuse);
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         Err(AppError::Unsupported(
             "browser login requires macOS or Linux (including WSL2)".into(),

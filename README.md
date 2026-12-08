@@ -546,7 +546,10 @@ back to sign-in later, reads report it; run `desktop login` again.
 
 Use `--desktop-account personal` for a personal Microsoft account. Sending still
 requires an explicit `init --allow-send` and the existing send confirmation.
-`init --no-login` only saves configuration. `desktop connect --visible` remains
+`init --no-login` only saves configuration. Re-running `init` on a port whose browser
+is already signed in and reading chats keeps that browser as it is, for example to add
+`--allow-send`; a failed send check then leaves the session and the saved profile
+unchanged. `desktop connect --visible` remains
 available for manually managed sign-in; `desktop connect` starts headless.
 
 The browser uses its own profile under the local data directory at

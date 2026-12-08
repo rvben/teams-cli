@@ -500,6 +500,38 @@ async fn login_flow(session: &mut impl LoginSession) -> Result<bool, AppError> {
     Ok(true)
 }
 
+/// Setup keeps a running session that already reads chats, because the restarts a
+/// visible sign-in needs can cost a work account the sign-in it had. `running` is the
+/// visibility of the browser already open on this port. Returns whether the browser
+/// was left visible and whether it is the one that was already running.
+///
+/// Connecting in the mode the browser already runs in starts nothing; it records that
+/// a terminal asked for the session, so it is not closed with its last inbox.
+/// `sign_in_prerequisites` covers what only the visible sign-in needs, such as a display.
+async fn setup_flow(
+    session: &mut impl LoginSession,
+    running: Option<bool>,
+    quiet: bool,
+    sign_in_prerequisites: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(bool, bool), AppError> {
+    if let Some(visible) = running
+        && session.connect(visible).await.is_ok()
+        && session.wait_read(Duration::from_secs(10)).await.is_ok()
+    {
+        if !quiet {
+            eprintln!("Teams is already signed in here; its browser is left as it is.");
+        }
+        return Ok((visible, true));
+    }
+    sign_in_prerequisites()?;
+    if !quiet {
+        eprintln!(
+            "Opening Teams sign-in. Complete sign-in in the window; it will hide automatically once your chats are ready."
+        );
+    }
+    Ok((login_flow(session).await?, false))
+}
+
 async fn resume_flow(session: &mut impl LoginSession, visible: bool) -> Result<bool, AppError> {
     session.connect(visible).await?;
     session.wait_read(Duration::from_secs(60)).await?;
@@ -693,7 +725,7 @@ pub async fn login_with_progress(
     core: bool,
     quiet: bool,
 ) -> Result<Value, AppError> {
-    login_with_recovery(port, account, core, quiet, true).await
+    login_with_recovery(port, account, core, quiet, true, false).await
 }
 
 pub(super) async fn login_with_recovery(
@@ -702,8 +734,8 @@ pub(super) async fn login_with_recovery(
     core: bool,
     quiet: bool,
     recovery: bool,
+    reuse: bool,
 ) -> Result<Value, AppError> {
-    display_prerequisites()?;
     if core {
         super::browser_install::ensure_with_progress(quiet).await?;
     }
@@ -720,22 +752,27 @@ pub(super) async fn login_with_recovery(
     lock.try_lock()
         .map_err(|_| failed("another browser login is running"))?;
     let _guard = Guard(lock);
-    if !quiet {
-        eprintln!(
-            "Opening Teams sign-in. Complete sign-in in the window; it will hide automatically once your chats are ready."
-        );
-    }
-    let visible = login_flow(&mut BrowserLogin {
+    let running = if reuse {
+        let status = manage(port, account, Action::Status, false, core).await?;
+        let management = &status["management"];
+        (status["endpoint_available"] == true && management["needs_recovery"] == false)
+            .then(|| management["visible"].as_bool())
+            .flatten()
+    } else {
+        None
+    };
+    let mut session = BrowserLogin {
         port,
         account,
         core,
         quiet,
         resume_only: false,
-    })
+    };
+    let (visible, reused) = setup_flow(&mut session, running, quiet, display_prerequisites)
     .await.map_err(|error| if recovery {
         error.with_hint(&format!("Retry sign-in: `teams desktop login --desktop-client {} --port {port}`. To close this dedicated browser: `teams desktop disconnect --desktop-client {} --port {port}`.", if core { "browser-core" } else { "browser" }, if core { "browser-core" } else { "browser" }))
     } else { error })?;
-    if visible && !quiet {
+    if visible && !reused && !quiet {
         eprintln!(
             "Your organisation's sign-in does not allow Teams to stay signed in without its window, so the browser stays visible. Minimise it, but keep it open."
         );
@@ -747,6 +784,7 @@ pub(super) async fn login_with_recovery(
         ));
     }
     value["session_verified"] = json!(true);
+    value["browser_started"] = json!(!reused);
     Ok(value)
 }
 
@@ -1539,6 +1577,56 @@ mod tests {
             Err(AppError::Auth(_))
         ));
         assert_eq!(session.events, ["watch-headless"]);
+    }
+
+    #[tokio::test]
+    async fn setup_keeps_a_running_readable_session_without_needing_a_display() {
+        for (visible, mode) in [(false, "headless"), (true, "visible")] {
+            let mut session = FakeLogin::default();
+            let reused = setup_flow(&mut session, Some(visible), true, || {
+                Err(failed("no display"))
+            })
+            .await
+            .unwrap();
+            assert_eq!(reused, (visible, true));
+            // Reconnecting in the same mode is the only contact; nothing is closed.
+            assert_eq!(session.events, [mode, "read-headless"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_signs_in_when_nothing_readable_is_running() {
+        let mut stopped = FakeLogin::default();
+        assert_eq!(
+            setup_flow(&mut stopped, None, true, || Ok(()))
+                .await
+                .unwrap(),
+            (false, false)
+        );
+        assert_eq!(stopped.events[..2], ["visible", "read-visible"]);
+        let mut signed_out = FakeLogin {
+            fail_headless: true,
+            ..Default::default()
+        };
+        assert!(
+            setup_flow(&mut signed_out, Some(false), true, || Ok(()))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            signed_out.events[..4],
+            ["headless", "read-headless", "visible", "read-visible"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_needs_a_display_is_refused_before_the_browser_is_touched() {
+        let mut session = FakeLogin::default();
+        let error = setup_flow(&mut session, None, true, || Err(failed("no display")))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no display"));
+        assert!(session.events.is_empty());
     }
 
     #[tokio::test]
