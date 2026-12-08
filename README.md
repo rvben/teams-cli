@@ -289,7 +289,12 @@ returns `unsupported` there. Nothing is downloaded: pass `transcript_url` or
 `recording_url` to a SharePoint client such as
 `sharepoint files download "$URL" --path -`. For a transcript, add
 `--format json` to get speaker names; the default WebVTT has none. Use
-`--cursor` to look further back.
+`--cursor` to look further back, or `--pages N` (up to 20) to read several
+pages in one call, with `--stop-after COUNT` to stop at the first page that
+brings the total to that many recordings. The output counts the recording
+messages it skipped: `skipped.without_link` for a recording still being
+processed or failed, and `skipped.unreadable` for a message that holds a URL
+but no link where this version reads one, so a recording may be missing.
 
 Graph recipient search needs delegated `User.ReadBasic.All` consent. Existing
 sign-ins can keep reading chats; run `teams auth login` again to enable directory

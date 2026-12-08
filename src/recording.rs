@@ -3,9 +3,16 @@
 //! recording and its transcript; Microsoft Graph replaces the body with an
 //! `eventDetail` that carries the recording link only.
 
+use std::future::Future;
+
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::error::AppError;
+use crate::graph::Page;
+
+/// The most pages of messages one call reads.
+pub const MAX_PAGES: u16 = 20;
 
 /// Rendered rows carry the visible text of a message, which holds neither form.
 pub fn rendered_rows_unsupported() -> AppError {
@@ -15,14 +22,72 @@ pub fn rendered_rows_unsupported() -> AppError {
     )
 }
 
-/// Keep only recording messages and reduce each to the fields a caller needs to
-/// fetch the recording or its transcript.
-pub fn project(items: &[Value]) -> Vec<Value> {
-    items
-        .iter()
-        .filter_map(|message| {
-            let found = from_body(message).or_else(|| from_event_detail(message))?;
-            Some(json!({
+/// Recording messages that produced no row.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Skipped {
+    /// The message has no link: the recording is still being processed, or
+    /// it failed.
+    pub without_link: usize,
+    /// The message holds a URL, but no link where this parser reads one.
+    pub unreadable: usize,
+}
+
+/// The recordings found in one or more pages of a chat's messages.
+#[derive(Debug, Serialize)]
+pub struct Scan {
+    /// The recordings of every page read, newest first, with the continuation
+    /// of the last page read.
+    #[serde(flatten)]
+    pub page: Page,
+    pub pages_read: u16,
+    pub skipped: Skipped,
+}
+
+/// Read pages of messages, newest first, starting at `cursor`. Reading stops
+/// after `pages` pages, at the oldest message, or once `stop_after`
+/// recordings are found.
+pub async fn scan<F, Fut>(
+    mut fetch: F,
+    cursor: Option<String>,
+    pages: u16,
+    stop_after: Option<usize>,
+) -> Result<Scan, AppError>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<Page, AppError>>,
+{
+    let mut page = fetch(cursor).await?;
+    let mut items = Vec::new();
+    let mut skipped = Skipped::default();
+    let mut pages_read = 1;
+    loop {
+        project(&page.items, &mut items, &mut skipped);
+        let enough = stop_after.is_some_and(|wanted| items.len() >= wanted);
+        if pages_read >= pages || enough || page.next_cursor.is_none() {
+            break;
+        }
+        page = fetch(page.next_cursor.take()).await?;
+        pages_read += 1;
+    }
+    page.items = items;
+    Ok(Scan {
+        page,
+        pages_read,
+        skipped,
+    })
+}
+
+/// Append a row for each recording message, reduced to the fields a caller
+/// needs to fetch the recording or its transcript, and count the recording
+/// messages that give none.
+fn project(messages: &[Value], rows: &mut Vec<Value>, skipped: &mut Skipped) {
+    for message in messages {
+        let found = match from_body(message) {
+            Found::Other => from_event_detail(message),
+            found => found,
+        };
+        match found {
+            Found::Recording(found) => rows.push(json!({
                 "message_id": message["id"],
                 "created": message["createdDateTime"],
                 "title": found.title,
@@ -30,9 +95,20 @@ pub fn project(items: &[Value]) -> Vec<Value> {
                 "recording_url": found.recording_url,
                 "transcript_url": found.transcript_url,
                 "transcript_id": found.transcript_id,
-            }))
-        })
-        .collect()
+            })),
+            Found::WithoutLink => skipped.without_link += 1,
+            Found::Unreadable => skipped.unreadable += 1,
+            Found::Other => {}
+        }
+    }
+}
+
+enum Found {
+    Recording(Recording),
+    WithoutLink,
+    Unreadable,
+    /// Not a recording message.
+    Other,
 }
 
 #[derive(Default)]
@@ -44,11 +120,13 @@ struct Recording {
     transcript_id: Option<String>,
 }
 
-fn from_body(message: &Value) -> Option<Recording> {
-    let body = message["body"]["content"].as_str()?;
-    if !body.contains("Video.2/CallRecording") {
-        return None;
-    }
+fn from_body(message: &Value) -> Found {
+    let Some(body) = message["body"]["content"]
+        .as_str()
+        .filter(|body| body.contains("Video.2/CallRecording"))
+    else {
+        return Found::Other;
+    };
     let link = |kind: &str| {
         let tag = tag_after(body, &format!("<item type=\"{kind}\""))?;
         let uri = attr(tag, "uri").filter(|uri| !uri.is_empty())?;
@@ -56,12 +134,17 @@ fn from_body(message: &Value) -> Option<Recording> {
     };
     let video = link("onedriveForBusinessVideo");
     let transcript = link("onedriveForBusinessTranscript");
-    // Teams also posts start and progress messages that carry no links yet.
     if video.is_none() && transcript.is_none() {
-        return None;
+        // Teams also posts start and progress messages that carry no links
+        // yet. A body that does hold a URL keeps it somewhere else.
+        return if body.contains("https://") {
+            Found::Unreadable
+        } else {
+            Found::WithoutLink
+        };
     }
     let (transcript_url, transcript_id) = transcript.unzip();
-    Some(Recording {
+    Found::Recording(Recording {
         title: between(body, "<Title>", "</Title>")
             .map(unescape)
             .filter(|title| !title.is_empty()),
@@ -74,21 +157,28 @@ fn from_body(message: &Value) -> Option<Recording> {
     })
 }
 
-fn from_event_detail(message: &Value) -> Option<Recording> {
+fn from_event_detail(message: &Value) -> Found {
     let detail = &message["eventDetail"];
     if !detail["@odata.type"]
-        .as_str()?
-        .ends_with(".callRecordingEventMessageDetail")
+        .as_str()
+        .is_some_and(|kind| kind.ends_with(".callRecordingEventMessageDetail"))
     {
-        return None;
+        return Found::Other;
     }
     let text = |key: &str| detail[key].as_str().filter(|text| !text.is_empty());
-    // A recording that is still being processed, or failed, has no link.
-    let recording_url = text("callRecordingUrl")?.to_owned();
-    Some(Recording {
+    let Some(recording_url) = text("callRecordingUrl") else {
+        // A recording that is still being processed, or failed, has no link;
+        // a finished one always does.
+        return if text("callRecordingStatus") == Some("success") {
+            Found::Unreadable
+        } else {
+            Found::WithoutLink
+        };
+    };
+    Found::Recording(Recording {
         title: text("callRecordingDisplayName").map(String::from),
         duration_seconds: text("callRecordingDuration").and_then(iso_seconds),
-        recording_url: Some(recording_url),
+        recording_url: Some(recording_url.to_owned()),
         ..Recording::default()
     })
 }
@@ -192,6 +282,17 @@ mod tests {
         json!({"id": id, "createdDateTime": "2026-12-04T10:44:44Z", "body": {"content": content}})
     }
 
+    /// Rows and skip counts of one page of messages.
+    fn projected(messages: &[Value]) -> (Vec<Value>, Skipped) {
+        let (mut rows, mut skipped) = (Vec::new(), Skipped::default());
+        project(messages, &mut rows, &mut skipped);
+        (rows, skipped)
+    }
+
+    fn rows(messages: &[Value]) -> Vec<Value> {
+        projected(messages).0
+    }
+
     fn event(detail: Value) -> Value {
         json!({
             "id": "9",
@@ -204,7 +305,7 @@ mod tests {
 
     #[test]
     fn extracts_links_and_metadata_from_a_cached_recording_message() {
-        let rows = project(&[message("1", BODY)]);
+        let rows = rows(&[message("1", BODY)]);
         assert_eq!(
             rows,
             [json!({
@@ -221,7 +322,7 @@ mod tests {
 
     #[test]
     fn extracts_the_recording_link_from_a_graph_event() {
-        let rows = project(&[event(json!({
+        let rows = rows(&[event(json!({
             "@odata.type": "#microsoft.graph.callRecordingEventMessageDetail",
             "callRecordingStatus": "success",
             "callRecordingDisplayName": "Review & Plan",
@@ -253,18 +354,194 @@ mod tests {
             "@odata.type": "#microsoft.graph.callEndedEventMessageDetail",
             "callRecordingUrl": "https://contoso-my.sharepoint.com/:v:/g/personal/alex/tok",
         }));
-        assert!(project(&[pending, other]).is_empty());
+        let (rows, skipped) = projected(&[pending, other]);
+        assert!(rows.is_empty());
+        assert_eq!(
+            skipped,
+            Skipped {
+                without_link: 1,
+                unreadable: 0
+            }
+        );
     }
 
     #[test]
     fn skips_ordinary_messages() {
-        assert!(project(&[message("1", "hello"), message("2", "<p>hi</p>")]).is_empty());
+        let (rows, skipped) = projected(&[
+            message("1", "hello"),
+            message("2", "<p>see https://example.com</p>"),
+        ]);
+        assert!(rows.is_empty());
+        assert_eq!(skipped, Skipped::default());
     }
 
     #[test]
     fn skips_recording_messages_without_any_link() {
         let body = r#"<URIObject type="Video.2/CallRecording.1"><RecordingContent duration="0:00:00"><item type="video" uri="" /><item type="onedriveForBusinessVideo" uri="" /><item type="onedriveForBusinessTranscript" uri="" id="t-1" /></RecordingContent></URIObject>"#;
-        assert!(project(&[message("1", body)]).is_empty());
+        let (rows, skipped) = projected(&[message("1", body)]);
+        assert!(rows.is_empty());
+        assert_eq!(
+            skipped,
+            Skipped {
+                without_link: 1,
+                unreadable: 0
+            }
+        );
+    }
+
+    #[test]
+    fn counts_recording_messages_whose_link_is_not_where_it_is_read() {
+        let renamed = BODY
+            .replace("onedriveForBusinessVideo", "sharePointVideo")
+            .replace("onedriveForBusinessTranscript", "sharePointTranscript");
+        let finished_without_url = event(json!({
+            "@odata.type": "#microsoft.graph.callRecordingEventMessageDetail",
+            "callRecordingStatus": "success",
+            "callRecordingUrl": null,
+        }));
+        let (rows, skipped) = projected(&[message("1", &renamed), finished_without_url]);
+        assert!(rows.is_empty());
+        assert_eq!(
+            skipped,
+            Skipped {
+                without_link: 0,
+                unreadable: 2
+            }
+        );
+    }
+
+    fn page(items: Vec<Value>, next_cursor: Option<&str>) -> Page {
+        Page {
+            items,
+            next_cursor: next_cursor.map(String::from),
+            next_offset: None,
+            truncated: next_cursor.is_some(),
+            source: Some("desktop_cache"),
+            viewer: None,
+        }
+    }
+
+    /// Scan a chat of three pages: a recording on the first and third, and a
+    /// recording without a link on the second. Returns the cursors asked for.
+    async fn scan_chat(
+        cursor: Option<&str>,
+        pages: u16,
+        stop_after: Option<usize>,
+    ) -> (Scan, Vec<Option<String>>) {
+        let pending =
+            r#"<URIObject type="Video.2/CallRecording.1"><RecordingContent /></URIObject>"#;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let scan = scan(
+            |cursor| {
+                asked.borrow_mut().push(cursor.clone());
+                let page = match cursor.as_deref() {
+                    None => page(vec![message("1", BODY), message("2", "hello")], Some("c1")),
+                    Some("c1") => page(vec![message("3", pending)], Some("c2")),
+                    Some("c2") => page(vec![message("4", BODY)], None),
+                    other => panic!("unexpected cursor {other:?}"),
+                };
+                async move { Ok(page) }
+            },
+            cursor.map(String::from),
+            pages,
+            stop_after,
+        )
+        .await
+        .unwrap();
+        (scan, asked.into_inner())
+    }
+
+    fn ids(scan: &Scan) -> Vec<&str> {
+        scan.page
+            .items
+            .iter()
+            .map(|row| row["message_id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn one_page_is_read_unless_more_are_asked_for() {
+        let (scan, asked) = scan_chat(None, 1, None).await;
+        assert_eq!(asked, [None]);
+        assert_eq!(ids(&scan), ["1"]);
+        assert_eq!(scan.pages_read, 1);
+        assert_eq!(scan.page.next_cursor.as_deref(), Some("c1"));
+        assert!(scan.page.truncated);
+    }
+
+    #[tokio::test]
+    async fn pages_are_followed_up_to_the_page_limit() {
+        let (scan, asked) = scan_chat(None, 2, None).await;
+        assert_eq!(asked, [None, Some("c1".into())]);
+        assert_eq!(ids(&scan), ["1"]);
+        assert_eq!(scan.pages_read, 2);
+        assert_eq!(scan.skipped.without_link, 1);
+        assert_eq!(scan.page.next_cursor.as_deref(), Some("c2"));
+        assert!(scan.page.truncated);
+    }
+
+    #[tokio::test]
+    async fn reading_ends_at_the_oldest_message() {
+        let (scan, asked) = scan_chat(None, MAX_PAGES, None).await;
+        assert_eq!(asked.len(), 3);
+        assert_eq!(ids(&scan), ["1", "4"]);
+        assert_eq!(scan.pages_read, 3);
+        assert_eq!(scan.page.next_cursor, None);
+        assert!(!scan.page.truncated);
+        assert_eq!(scan.page.source, Some("desktop_cache"));
+    }
+
+    #[tokio::test]
+    async fn reading_stops_once_enough_recordings_are_found() {
+        let (scan, asked) = scan_chat(None, MAX_PAGES, Some(1)).await;
+        assert_eq!(asked, [None]);
+        assert_eq!(ids(&scan), ["1"]);
+        assert_eq!(scan.page.next_cursor.as_deref(), Some("c1"));
+
+        let (scan, asked) = scan_chat(Some("c1"), MAX_PAGES, Some(1)).await;
+        assert_eq!(asked, [Some("c1".into()), Some("c2".into())]);
+        assert_eq!(ids(&scan), ["4"]);
+        assert_eq!(scan.pages_read, 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_page_fails_the_scan() {
+        let result = scan(
+            |cursor| async move {
+                match cursor {
+                    None => Ok(page(vec![message("1", BODY)], Some("c1"))),
+                    Some(_) => Err(AppError::Api("gone".into())),
+                }
+            },
+            None,
+            2,
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Api(_))));
+    }
+
+    #[test]
+    fn a_scan_serializes_as_a_page_with_its_counts() {
+        let scan = Scan {
+            page: page(Vec::new(), Some("c1")),
+            pages_read: 2,
+            skipped: Skipped {
+                without_link: 1,
+                unreadable: 0,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&scan).unwrap(),
+            json!({
+                "items": [],
+                "next_cursor": "c1",
+                "truncated": true,
+                "source": "desktop_cache",
+                "pages_read": 2,
+                "skipped": {"without_link": 1, "unreadable": 0},
+            })
+        );
     }
 
     #[test]
@@ -276,7 +553,7 @@ mod tests {
                 r#"uri="""#,
             ),
         ] {
-            let rows = project(&[message("1", &body)]);
+            let rows = rows(&[message("1", &body)]);
             assert_eq!(rows.len(), 1, "{body}");
             assert!(rows[0]["recording_url"].is_string());
             assert!(rows[0]["transcript_url"].is_null(), "{body}");

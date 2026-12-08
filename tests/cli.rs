@@ -602,3 +602,38 @@ fn recordings_say_how_to_download_a_transcript_with_speaker_names() {
         .expect("transcript_url output field");
     assert!(hint.eval(field["description"].as_str().unwrap()), "{field}");
 }
+
+#[test]
+fn recordings_bound_how_far_back_one_call_reads() {
+    let schema = Command::cargo_bin("teams")
+        .unwrap()
+        .args(["schema", "--command", "messages recordings"])
+        .assert()
+        .success();
+    let schema: Value = serde_json::from_slice(&schema.get_output().stdout).unwrap();
+    let command = &schema["commands"][0];
+    let arg = |name: &str| {
+        command["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|arg| arg["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not in the schema"))
+    };
+    assert_eq!(arg("--pages")["default"], 1);
+    assert_eq!(arg("--pages")["x-maximum"], 20);
+    assert_eq!(arg("--stop-after")["x-minimum"], 1);
+    assert!(command["envelope_fields"]["skipped"]["unreadable"].is_string());
+    assert!(command["envelope_fields"]["pages_read"].is_string());
+
+    // Out-of-range values are refused while parsing, before any profile is read.
+    for refused in [["--pages", "0"], ["--pages", "21"], ["--stop-after", "0"]] {
+        Command::cargo_bin("teams")
+            .unwrap()
+            .args(["messages", "recordings", "--chat", "19:x"])
+            .args(refused)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(refused[0]));
+    }
+}

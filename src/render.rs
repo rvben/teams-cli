@@ -4,6 +4,7 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::graph::Page;
+use crate::recording::Scan;
 
 /// The local clock and terminal width a view is rendered against.
 pub struct View {
@@ -190,7 +191,8 @@ pub fn chats(page: &Page, view: &View, continuation: &str) -> String {
     out
 }
 
-pub fn recordings(page: &Page, _view: &View, continuation: &str) -> String {
+pub fn recordings(scan: &Scan) -> String {
+    let page = &scan.page;
     let mut lines = Vec::new();
     for item in &page.items {
         let text = |key: &str| item[key].as_str().unwrap_or("-");
@@ -206,12 +208,35 @@ pub fn recordings(page: &Page, _view: &View, continuation: &str) -> String {
         lines.push(format!("  transcript: {}", text("transcript_url")));
     }
     if lines.is_empty() {
-        lines.push("No recordings in this page of messages.".into());
+        lines.push(match scan.pages_read {
+            1 => "No recordings in this page of messages.".into(),
+            pages => format!("No recordings in the {pages} pages of messages read."),
+        });
     }
-    if page.truncated {
-        lines.push(format!(
-            "Older messages available. Continue with --cursor '{continuation}'"
-        ));
+    for (count, reason) in [
+        (
+            scan.skipped.without_link,
+            "without a link: still being processed, or failed",
+        ),
+        (
+            scan.skipped.unreadable,
+            "that hold a URL this version does not read as a recording link",
+        ),
+    ] {
+        match count {
+            0 => {}
+            1 => lines.push(format!("Skipped 1 recording message {reason}.")),
+            _ => lines.push(format!("Skipped {count} recording messages {reason}.")),
+        }
+    }
+    match page.next_cursor.as_deref() {
+        Some(cursor) => lines.push(format!(
+            "Older messages available. Continue with --cursor '{cursor}', or read more pages at once with --pages"
+        )),
+        None if page.truncated => {
+            lines.push("Older messages exist, but the service gave no cursor to reach them.".into())
+        }
+        None => {}
     }
     lines.join("\n")
 }
@@ -612,6 +637,54 @@ mod tests {
             source: None,
             viewer: viewer.map(String::from),
         }
+    }
+
+    fn scan(items: Vec<Value>, pages_read: u16, without_link: usize, unreadable: usize) -> Scan {
+        Scan {
+            page: page(items, None),
+            pages_read,
+            skipped: crate::recording::Skipped {
+                without_link,
+                unreadable,
+            },
+        }
+    }
+
+    #[test]
+    fn recordings_list_each_link_and_how_to_continue() {
+        let mut found = scan(
+            vec![json!({
+                "created": "2026-12-04T10:44:44Z",
+                "title": "Review",
+                "duration_seconds": 3725,
+                "recording_url": "https://contoso.example/v",
+                "transcript_url": null,
+            })],
+            1,
+            0,
+            0,
+        );
+        found.page.next_cursor = Some("c1".into());
+        found.page.truncated = true;
+        assert_eq!(
+            recordings(&found),
+            "2026-12-04T10:44:44Z  Review  1:02:05\n  recording:  https://contoso.example/v\n  transcript: -\nOlder messages available. Continue with --cursor 'c1', or read more pages at once with --pages"
+        );
+    }
+
+    #[test]
+    fn recordings_say_what_was_read_and_what_was_skipped() {
+        assert_eq!(
+            recordings(&scan(Vec::new(), 1, 0, 0)),
+            "No recordings in this page of messages."
+        );
+        assert_eq!(
+            recordings(&scan(Vec::new(), 3, 1, 2)),
+            "No recordings in the 3 pages of messages read.\nSkipped 1 recording message without a link: still being processed, or failed.\nSkipped 2 recording messages that hold a URL this version does not read as a recording link."
+        );
+        let mut cut = scan(Vec::new(), 1, 0, 0);
+        cut.page.truncated = true;
+        assert!(recordings(&cut).ends_with("gave no cursor to reach them."));
     }
 
     #[test]

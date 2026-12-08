@@ -275,6 +275,13 @@ pub enum MessagesCommand {
     Recordings {
         #[arg(long)]
         chat: String,
+        /// Pages of messages to read, each of --limit messages, going back
+        /// from the newest or from --cursor
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=i64::from(crate::recording::MAX_PAGES)))]
+        pages: u16,
+        /// Stop reading further pages once this many recordings are found
+        #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u16).range(1..))]
+        stop_after: Option<u16>,
         #[command(flatten)]
         page: PageArgs,
     },

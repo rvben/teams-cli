@@ -599,7 +599,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         {
             let mut value = paged(
                 "messages recordings",
-                "List meeting recordings and transcript links found in one chat's newest messages",
+                "List meeting recordings and transcript links found in one chat's messages, newest first; reads one page of messages unless --pages asks for more",
                 vec![
                     field("message_id", "string"),
                     nullable_field("created", "string"),
@@ -623,10 +623,22 @@ pub fn generate(command_filter: Option<&str>) -> Value {
                 ],
             );
             let args = value["args"].as_array_mut().unwrap();
-            args.insert(
-                0,
-                json!({"name": "--chat", "type": "string", "required": true, "description": "Chat ID from chats list"}),
+            args[0]["description"] = json!("Maximum messages read per page");
+            args.splice(
+                0..0,
+                [
+                    json!({"name": "--chat", "type": "string", "required": true, "description": "Chat ID from chats list"}),
+                    json!({"name": "--pages", "type": "integer", "default": 1, "x-minimum": 1, "x-maximum": crate::recording::MAX_PAGES, "description": "Pages of messages to read in this call, going back from the newest or from --cursor; next_cursor continues after the last page read"}),
+                    json!({"name": "--stop-after", "type": "integer", "x-minimum": 1, "description": "Stop reading further pages once this many recordings are found; a page is always listed whole, so more can be returned"}),
+                ],
             );
+            value["envelope_fields"] = json!({
+                "pages_read": "Pages of messages read in this call",
+                "skipped": {
+                    "without_link": "Recording messages with no link: the recording is still being processed, or it failed",
+                    "unreadable": "Recording messages that hold a URL but no link where this version reads one; a recording may be missing from items"
+                }
+            });
             value
         },
         {

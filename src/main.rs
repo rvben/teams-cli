@@ -273,18 +273,35 @@ async fn dispatch(cli: Cli, out: Output) -> Result<(), AppError> {
             render_conversation(&mut result, &page, out, render::messages)
         }
         Command::Messages {
-            command: MessagesCommand::Recordings { chat, page },
+            command:
+                MessagesCommand::Recordings {
+                    chat,
+                    pages,
+                    stop_after,
+                    page,
+                },
         } => {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if desktop::personal::dedicated_profile(&config::load(profile_arg)?.1) {
                 return Err(recording::rendered_rows_unsupported());
             }
-            let mut result = client(profile_arg)
-                .await?
-                .messages(Some(&chat), None, None, page.limit, page.cursor.as_deref())
-                .await?;
-            result.items = recording::project(&result.items);
-            render_conversation(&mut result, &page, out, render::recordings)
+            let backend = client(profile_arg).await?;
+            let mut scan = recording::scan(
+                |cursor| {
+                    let (backend, chat) = (&backend, chat.as_str());
+                    async move {
+                        backend
+                            .messages(Some(chat), None, None, page.limit, cursor.as_deref())
+                            .await
+                    }
+                },
+                page.cursor.clone(),
+                pages,
+                stop_after.map(usize::from),
+            )
+            .await?;
+            graph::select_fields(&mut scan.page, page.fields.as_deref())?;
+            out.value(&scan, || render::recordings(&scan))
         }
         Command::Messages {
             command:
