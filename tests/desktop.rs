@@ -46,6 +46,8 @@ fn account_type_selection_is_saved_and_requires_a_desktop_profile() {
     for (choice, stored) in [
         ("personal", "personal"),
         ("work-school", "work_school"),
+        // The spelling the config file stores is accepted back.
+        ("work_school", "work_school"),
         ("auto", "auto"),
     ] {
         cli(&temp)

@@ -35,7 +35,7 @@ pub enum DesktopAccount {
     #[default]
     Auto,
     Personal,
-    #[value(name = "work-school")]
+    #[value(name = "work-school", alias = "work_school")]
     WorkSchool,
 }
 
