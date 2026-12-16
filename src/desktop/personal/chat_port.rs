@@ -106,12 +106,13 @@ fn client(selected: &Selected, operation: Operation) -> Result<Value, AppError> 
     roots
         .add(CertificateDer::from(credentials.certificate))
         .map_err(|_| failed())?;
-    let config =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| failed())?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|_| failed())?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connection = ClientConnection::new(
         Arc::new(config),
         ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
@@ -287,16 +288,17 @@ pub async fn serve(selected: Selected, allow_replies: bool) -> Result<(), AppErr
     super::super::browser::prepare_directory(dir)?;
     let certificate =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).map_err(|_| failed())?;
-    let tls =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| failed())?
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![certificate.cert.der().clone()],
-                PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
-            )
-            .map_err(|_| failed())?;
+    let tls = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|_| failed())?
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certificate.cert.der().clone()],
+        PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
+    )
+    .map_err(|_| failed())?;
     let tls = Arc::new(tls);
     let credentials = Credentials {
         certificate: certificate.cert.der().to_vec(),
