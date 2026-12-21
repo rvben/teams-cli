@@ -43,7 +43,7 @@ sha2 = "0.10"
 tar-codec = "=0.0.15"
 thiserror = "2"
 tempfile = "3"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "process", "io-std"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "process", "io-std"] }
 tokio-tungstenite = "0.30"
 toml = "1.2"
 url = "2.5.9"
@@ -65,7 +65,7 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
-rustls = { version = "0.23.48", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs"] }
 subtle = "2.6"
 
 [target.'cfg(unix)'.dependencies]
