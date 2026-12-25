@@ -1,4 +1,4 @@
-.PHONY: build test lint fmt check release install windows-helper clean release-patch release-minor release-major
+.PHONY: build test lint fmt check audit-tools audit release install windows-helper clean release-patch release-minor release-major
 
 build:
 	cargo build --locked
@@ -14,6 +14,14 @@ fmt:
 	cargo fmt
 
 check: lint test preview-contract
+
+# Install the pinned dependency auditor.
+audit-tools:
+	cargo install cargo-audit --version 0.22.2 --locked
+
+# Audit Cargo.lock against the RustSec advisory database.
+audit:
+	cargo audit
 
 .PHONY: preview-contract
 preview-contract:

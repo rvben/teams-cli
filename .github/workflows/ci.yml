@@ -23,7 +23,7 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --all-targets
+      - run: make test
       - name: Verify pass and GPG credential encryption
         if: runner.os == 'Linux'
         run: |
@@ -45,8 +45,7 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt -- --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: make lint
 
   security:
     name: Dependency audit
@@ -59,6 +58,6 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.2 --locked
+        run: make audit-tools
       - name: Audit Cargo.lock
-        run: cargo audit
+        run: make audit
