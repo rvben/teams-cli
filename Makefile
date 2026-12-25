@@ -1,4 +1,7 @@
-.PHONY: build test lint fmt check audit-tools audit release install windows-helper clean release-patch release-minor release-major
+# The minimum supported Rust version, as a rustup toolchain name.
+MSRV = $(shell sed -n 's/^rust-version = "\([0-9]*\.[0-9]*\)"$$/\1.0/p' Cargo.toml)
+
+.PHONY: build test lint fmt check msrv audit-tools audit release install windows-helper clean release-patch release-minor release-major
 
 build:
 	cargo build --locked
@@ -79,3 +82,7 @@ preview-checksums:
 
 publish-preview:
 	$(PYTHON) scripts/preview-assets.py publish
+
+# Check that the crate builds on the declared minimum supported Rust version.
+msrv:
+	cargo +$(MSRV) check --locked --all-targets
